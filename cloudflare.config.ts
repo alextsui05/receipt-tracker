@@ -35,17 +35,20 @@ export default defineConfig((ctx) => ({
 		entrypoint: "./src/server.ts",
 		workersDev: true,
 		previewUrls: true,
-		triggers: [
-			triggers.queue({
-				name: OCR_QUEUE,
-				deadLetterQueue: OCR_DEAD_LETTER_QUEUE,
-				// paddleocr-app runs one GPU container and reads one image at a
-				// time, so the consumer takes one receipt at a time too.
-				maxBatchSize: 1,
-				maxConcurrency: 1,
-				maxRetries: 5,
-			}),
-		],
+		// Previews can't have triggers, and queue consumers can't target them.
+		triggers: ctx.isPreview
+			? undefined
+			: [
+					triggers.queue({
+						name: OCR_QUEUE,
+						deadLetterQueue: OCR_DEAD_LETTER_QUEUE,
+						// paddleocr-app runs one GPU container and reads one image at a
+						// time, so the consumer takes one receipt at a time too.
+						maxBatchSize: 1,
+						maxConcurrency: 1,
+						maxRetries: 5,
+					}),
+				],
 		env: {
 			DB: bindings.d1(ctx.isPreview ? D1_PREVIEW : D1_PRODUCTION),
 			// The existing private bucket. Previews write under `preview/`.
