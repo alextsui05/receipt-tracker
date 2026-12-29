@@ -32,7 +32,7 @@ jobs:
     if: github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: ./.github/actions/setup
       - name: Write secrets file
         env:
@@ -46,7 +46,7 @@ jobs:
       - name: Deploy Preview
         run: pnpm exec cf previews deploy --preview-name "$PREVIEW_NAME" --secrets-file "$RUNNER_TEMP/secrets.json"
       - name: Comment the link
-        uses: actions/github-script@v7
+        uses: actions/github-script@v8
         with:
           script: |
             const marker = "<!-- receipt-tracker-preview -->";
@@ -68,7 +68,7 @@ jobs:
     if: github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: ./.github/actions/setup
       - name: Delete Preview
         run: pnpm exec cf previews delete "$PREVIEW_NAME" --worker receipt-tracker --force || echo "No Preview to delete."
