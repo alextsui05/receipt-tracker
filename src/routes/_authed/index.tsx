@@ -8,16 +8,8 @@ import { useEffect, useRef, useState } from "react";
 import { type CropResult, CropScreen } from "#/components/CropScreen";
 import { authClient } from "#/lib/auth-client";
 import { isStuck, type ReceiptStatus } from "#/lib/receipt-constants";
-import {
-	type DatePreset,
-	type MatchPart,
-	presetRange,
-} from "#/lib/search";
-import {
-	listReceipts,
-	retryReceipt,
-	searchReceipts,
-} from "#/server/receipts";
+import { type DatePreset, type MatchPart, presetRange } from "#/lib/search";
+import { listReceipts, retryReceipt, searchReceipts } from "#/server/receipts";
 
 export const Route = createFileRoute("/_authed/")({
 	component: Home,
@@ -80,14 +72,17 @@ function Home() {
 		preset === "custom"
 			? { from: customFrom || undefined, to: customTo || undefined }
 			: presetRange(preset);
-	const searching = q !== "" || range.from !== undefined || range.to !== undefined;
+	const searching =
+		q !== "" || range.from !== undefined || range.to !== undefined;
 
 	const receipts = useQuery({
 		queryKey: ["receipts", searching ? { q, ...range } : "all"],
 		queryFn: () =>
 			searching
 				? searchReceipts({ data: { q: q || undefined, ...range } })
-				: listReceipts(),
+				: listReceipts().then((rows) =>
+						rows.map((r) => ({ ...r, match: null as MatchPart[] | null })),
+					),
 		placeholderData: keepPreviousData,
 		// Poll every 3 seconds while any receipt on screen is still being read,
 		// but not for ones that look stuck.
@@ -191,7 +186,7 @@ function Home() {
 			)}
 			{error && <p className="mt-2 text-sm text-red-600">{error}</p>}
 
-			<div role="search" className="mt-6">
+			<search className="mt-6 block">
 				<input
 					type="search"
 					enterKeyHint="search"
@@ -237,7 +232,7 @@ function Home() {
 						/>
 					</div>
 				)}
-			</div>
+			</search>
 			{searching && receipts.data && (
 				<p className="mt-3 text-sm text-gray-500">
 					{receipts.data.length === 0
@@ -265,7 +260,7 @@ function Home() {
 									{r.receiptDateSource === "parsed" && " (read from receipt)"}
 									{!r.receiptDate && " (uploaded)"}
 								</p>
-								{"match" in r && r.match && <MatchLine parts={r.match} />}
+								{r.match && <MatchLine parts={r.match} />}
 								{r.status === "failed" && r.ocrError && (
 									<p className="text-sm text-red-600">{r.ocrError}</p>
 								)}

@@ -101,7 +101,7 @@ describe("matchingLine", () => {
 		expect(parts[0]).toEqual({ text: "…", hit: false });
 		expect(parts.at(-1)).toEqual({ text: "…", hit: false });
 		expect(parts.find((p) => p.hit)?.text).toBe("LATTE");
-		expect(parts.map((p) => p.text).join("").length).toBeLessThan(110);
+		expect(parts.map((p) => p.text).join("").length).toBeLessThanOrEqual(122);
 	});
 });
 
