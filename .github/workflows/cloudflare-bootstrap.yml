@@ -1,0 +1,45 @@
+name: Cloudflare bootstrap
+
+# Creates the D1 databases and queues the app uses, only if they don't exist.
+# Prints the D1 ids, which aren't secret, so they can go in cloudflare.config.ts.
+
+on:
+  push:
+    branches: [ci/cloudflare-token-check]
+
+permissions:
+  contents: read
+
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    env:
+      CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Create D1 databases and queues if missing
+        shell: bash
+        run: |
+          set -u
+          api="https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT"
+          auth=(-H "Authorization: Bearer $CF_TOKEN" -H "Content-Type: application/json")
+          note() { echo "::notice title=$1::$2"; }
+          for db in receipt-tracker receipt-tracker-preview; do
+            id=$(curl -sS "${auth[@]}" "$api/d1/database?name=$db&per_page=100" | jq -r --arg n "$db" '.result[]? | select(.name==$n) | .uuid' | head -1)
+            if [ -z "$id" ]; then
+              resp=$(curl -sS "${auth[@]}" -X POST "$api/d1/database" -d "{\"name\":\"$db\"}")
+              id=$(echo "$resp" | jq -r '.result.uuid // empty')
+              note "d1 $db" "created id=$id errors=$(echo "$resp" | jq -c '[.errors[]?|{code,message}]')"
+            else
+              note "d1 $db" "exists id=$id"
+            fi
+          done
+          existing=$(curl -sS "${auth[@]}" "$api/queues?per_page=100" | jq -r '.result[]?.queue_name')
+          for q in receipt-ocr receipt-ocr-dlq; do
+            if echo "$existing" | grep -qx "$q"; then
+              note "queue $q" "exists"
+            else
+              resp=$(curl -sS "${auth[@]}" -X POST "$api/queues" -d "{\"queue_name\":\"$q\"}")
+              note "queue $q" "created success=$(echo "$resp" | jq -r .success) errors=$(echo "$resp" | jq -c '[.errors[]?|{code,message}]')"
+            fi
+          done
