@@ -120,8 +120,8 @@ export async function readReceipt(
 			console.error("OCR answered with an unexpected body", { receiptId });
 			return fail(db, receiptId, "OCR sent back something unexpected.");
 		}
-		await saveResult(db, receiptId, body);
-		return { kind: "done" };
+		const saved = await saveResult(db, receiptId, body);
+		return saved ? { kind: "done" } : { kind: "gone" };
 	}
 	if (res.status === 429) {
 		const after = Number(res.headers.get("Retry-After"));
@@ -188,18 +188,35 @@ async function fail(
 	receiptId: string,
 	reason: string,
 ): Promise<OcrOutcome> {
-	await db
+	const rows = await db
 		.update(schema.receipts)
 		.set({ status: "failed", ocrError: reason, updatedAt: new Date() })
-		.where(eq(schema.receipts.id, receiptId));
+		.where(eq(schema.receipts.id, receiptId))
+		.returning({ id: schema.receipts.id });
+	// Deleted while OCR was reading it: there's nothing left to mark.
+	if (rows.length === 0) return { kind: "gone" };
 	return { kind: "failed", reason };
+}
+
+async function receiptExists(db: Db, receiptId: string) {
+	const [row] = await db
+		.select({ id: schema.receipts.id })
+		.from(schema.receipts)
+		.where(eq(schema.receipts.id, receiptId))
+		.limit(1);
+	return row !== undefined;
 }
 
 /**
  * Saves an OCR result, guesses the purchase date and merchant where the user
  * hasn't set them, refreshes the search row and marks the receipt done.
+ * Returns false, saving nothing, if the receipt was deleted while OCR read it.
  */
-async function saveResult(db: Db, receiptId: string, body: OcrResponse) {
+async function saveResult(
+	db: Db,
+	receiptId: string,
+	body: OcrResponse,
+): Promise<boolean> {
 	const now = new Date();
 	const fullText = body.lines.map((l) => l.text).join("\n");
 	const [receipt] = await db
@@ -213,16 +230,20 @@ async function saveResult(db: Db, receiptId: string, body: OcrResponse) {
 		})
 		.from(schema.receipts)
 		.where(eq(schema.receipts.id, receiptId));
+	if (!receipt) return false;
 
 	// Lines you corrected stay shown and searched; the new result is kept
 	// underneath. Guesses come from whichever lines are shown.
-	const shownLines = receipt?.editedLines ?? body.lines;
+	const shownLines = receipt.editedLines ?? body.lines;
 	const guesses = guessesFromLines(
 		shownLines.map((l) => l.text),
-		receipt ?? { merchant: null, receiptDateSource: "none", createdAt: now },
+		receipt,
 	);
 
-	await db.batch([
+	// The result row points at the receipt, so if it's deleted between the
+	// read above and this batch, the batch fails as a whole and leaves no
+	// search row behind.
+	const statements = [
 		db.insert(schema.ocrResults).values({
 			id: newId(),
 			receiptId,
@@ -236,9 +257,9 @@ async function saveResult(db: Db, receiptId: string, body: OcrResponse) {
 		db.delete(receiptsFts).where(eq(receiptsFts.receiptId, receiptId)),
 		db.insert(receiptsFts).values({
 			receiptId,
-			fullText: receipt?.editedText ?? fullText,
+			fullText: receipt.editedText ?? fullText,
 			merchant: guesses.merchant ?? "",
-			notes: receipt?.notes ?? "",
+			notes: receipt.notes ?? "",
 		}),
 		db
 			.update(schema.receipts)
@@ -249,5 +270,12 @@ async function saveResult(db: Db, receiptId: string, body: OcrResponse) {
 				updatedAt: now,
 			})
 			.where(eq(schema.receipts.id, receiptId)),
-	]);
+	] as const;
+	try {
+		await db.batch(statements);
+	} catch (err) {
+		if (!(await receiptExists(db, receiptId))) return false;
+		throw err;
+	}
+	return true;
 }

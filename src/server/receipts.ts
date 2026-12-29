@@ -4,7 +4,9 @@ import { z } from "zod";
 import { getDb } from "#/db";
 import { MAX_LINE_LENGTH, MAX_LINES } from "#/lib/line-edits";
 import { startOcr } from "#/server/ocr-dispatch.server";
+import { photoBucket } from "#/server/photos.server";
 import {
+	deleteReceiptIn,
 	discardLineEditsIn,
 	getReceiptIn,
 	listReceiptsIn,
@@ -95,6 +97,20 @@ export const discardLineEdits = createServerFn({ method: "POST" })
 	.handler(async ({ data }) => {
 		const ok = await discardLineEditsIn(
 			getDb(),
+			await requireUserId(),
+			data.receiptId,
+		);
+		if (!ok) throw notFound();
+		return { ok: true };
+	});
+
+/** Deletes one of your receipts with its photos and text, for good. */
+export const deleteReceipt = createServerFn({ method: "POST" })
+	.validator(receiptId)
+	.handler(async ({ data }) => {
+		const ok = await deleteReceiptIn(
+			getDb(),
+			photoBucket(),
 			await requireUserId(),
 			data.receiptId,
 		);

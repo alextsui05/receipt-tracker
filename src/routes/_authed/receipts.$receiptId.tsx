@@ -1,10 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import type { Point } from "#/db/schema";
 import { MAX_LINE_LENGTH, MAX_LINES } from "#/lib/line-edits";
 import { isStuck } from "#/lib/receipt-constants";
 import {
+	deleteReceipt,
 	discardLineEdits,
 	getReceipt,
 	retryReceipt,
@@ -50,6 +51,7 @@ const draftLine = (text = "", key?: string): DraftLine => ({
 function ReceiptPage() {
 	const { receiptId } = Route.useParams();
 	const queryClient = useQueryClient();
+	const navigate = useNavigate();
 	const { data: r } = useQuery({
 		...receiptQuery(receiptId),
 		// Poll while OCR is still reading this receipt.
@@ -66,6 +68,7 @@ function ReceiptPage() {
 	const [draft, setDraft] = useState<DraftLine[] | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const [deleting, setDeleting] = useState(false);
 
 	if (!r) return null;
 	const photo = `/api/receipts/${r.id}/photo`;
@@ -124,6 +127,34 @@ function ReceiptPage() {
 			() => discardLineEdits({ data: { receiptId } }),
 			"Couldn't undo your changes.",
 		);
+	}
+
+	async function removeReceipt() {
+		if (
+			!window.confirm(
+				"Delete this receipt? Its photo and text will be gone for good.",
+			)
+		)
+			return;
+		setBusy(true);
+		setDeleting(true);
+		setError(null);
+		try {
+			await deleteReceipt({ data: { receiptId } });
+		} catch (err) {
+			setError(
+				err instanceof Error && err.message
+					? err.message
+					: "Couldn't delete this receipt.",
+			);
+			setBusy(false);
+			setDeleting(false);
+			return;
+		}
+		// Leave first, so the page doesn't refetch a receipt that's gone.
+		await navigate({ to: "/" });
+		queryClient.removeQueries({ queryKey: ["receipt", receiptId] });
+		await queryClient.invalidateQueries({ queryKey: ["receipts"] });
 	}
 
 	const update = (id: number, text: string) =>
@@ -267,6 +298,22 @@ function ReceiptPage() {
 						/>
 					)}
 				</section>
+			)}
+
+			{!draft && (
+				<div className="mt-10 border-t pt-4">
+					{reading && error && (
+						<p className="mb-2 text-sm text-red-600">{error}</p>
+					)}
+					<button
+						type="button"
+						className="rounded border border-red-300 px-3 py-2 text-sm text-red-700"
+						disabled={busy}
+						onClick={removeReceipt}
+					>
+						{deleting ? "Deleting…" : "Delete receipt"}
+					</button>
+				</div>
 			)}
 		</main>
 	);

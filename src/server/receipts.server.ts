@@ -519,3 +519,54 @@ export async function discardLineEditsIn(
 	]);
 	return true;
 }
+
+/**
+ * Deletes one of the user's receipts: its OCR results, search row and
+ * receipt row in one batch, then its photo and thumbnail in R2. Returns false
+ * if the receipt isn't the user's, and then touches nothing.
+ *
+ * An OCR job still waiting in the queue finds the receipt gone and stops.
+ * One that's already reading can't save its result, because the receipt row
+ * it would point to no longer exists (see readReceipt).
+ */
+export async function deleteReceiptIn(
+	db: Db,
+	bucket: R2Bucket,
+	userId: string,
+	receiptId: string,
+) {
+	const owned = await findOwnedReceiptIn(db, userId, receiptId);
+	if (!owned) return false;
+
+	const [, , deleted] = await db.batch([
+		db.delete(receiptsFts).where(eq(receiptsFts.receiptId, receiptId)),
+		db
+			.delete(schema.ocrResults)
+			.where(eq(schema.ocrResults.receiptId, receiptId)),
+		db
+			.delete(schema.receipts)
+			.where(
+				and(
+					eq(schema.receipts.id, receiptId),
+					eq(schema.receipts.userId, userId),
+				),
+			)
+			.returning({ id: schema.receipts.id }),
+	]);
+	if (deleted.length === 0) return false;
+
+	const keys = [owned.objectKey, owned.thumbKey].filter(
+		(k): k is string => k !== null,
+	);
+	try {
+		await bucket.delete(keys);
+	} catch (err) {
+		// The receipt is already gone from the app; a leftover file is only
+		// storage, so don't fail the delete over it.
+		console.error("Couldn't delete a receipt's photos", {
+			receiptId,
+			err: String(err),
+		});
+	}
+	return true;
+}
