@@ -3,6 +3,7 @@ import { eq, sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import type { Db } from "#/db";
 import { schema } from "#/db";
+import { receiptsFts } from "#/db/fts";
 import { isStuck, STUCK_AFTER_MS } from "#/lib/receipt-constants";
 import {
 	MAX_RETRIES,
@@ -11,6 +12,7 @@ import {
 	readReceiptOrFail,
 } from "#/server/ocr.server";
 import {
+	deleteReceiptIn,
 	listReceiptsIn,
 	resetReceiptForRetryIn,
 } from "#/server/receipts.server";
@@ -303,5 +305,37 @@ describe("readReceipt", () => {
 		const { deps: d, calls } = deps(db, () => Response.json(OCR_BODY));
 		expect(await readReceipt(d, "missing", 1)).toEqual({ kind: "gone" });
 		expect(calls).toHaveLength(0);
+	});
+
+	it("saves nothing when the receipt is deleted while OCR reads it", async () => {
+		const db = testDb();
+		const { userId, receiptId } = await addReceipt(db);
+		const { deps: d } = deps(db, async () => {
+			await deleteReceiptIn(db, env.PHOTOS, userId, receiptId);
+			return Response.json(OCR_BODY);
+		});
+		expect(await readReceipt(d, receiptId, 1)).toEqual({ kind: "gone" });
+		expect(
+			await db
+				.select()
+				.from(schema.ocrResults)
+				.where(eq(schema.ocrResults.receiptId, receiptId)),
+		).toEqual([]);
+		expect(
+			await db
+				.select()
+				.from(receiptsFts)
+				.where(eq(receiptsFts.receiptId, receiptId)),
+		).toEqual([]);
+	});
+
+	it("doesn't mark a deleted receipt failed", async () => {
+		const db = testDb();
+		const { userId, receiptId } = await addReceipt(db);
+		const { deps: d } = deps(db, async () => {
+			await deleteReceiptIn(db, env.PHOTOS, userId, receiptId);
+			return new Response("bad", { status: 400 });
+		});
+		expect(await readReceipt(d, receiptId, 1)).toEqual({ kind: "gone" });
 	});
 });

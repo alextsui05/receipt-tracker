@@ -2,8 +2,10 @@ import { env } from "cloudflare:workers";
 import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { schema } from "#/db";
+import { receiptsFts } from "#/db/fts";
 import {
 	createReceiptIn,
+	deleteReceiptIn,
 	findOwnedReceiptIn,
 	listReceiptsIn,
 	UploadError,
@@ -68,5 +70,72 @@ describe("listReceiptsIn and findOwnedReceiptIn", () => {
 
 		expect(await findOwnedReceiptIn(db, alex, mine.id)).not.toBeNull();
 		expect(await findOwnedReceiptIn(db, other, mine.id)).toBeNull();
+	});
+});
+
+describe("deleteReceiptIn", () => {
+	it("removes the receipt, its OCR results, search row and photos", async () => {
+		const db = testDb();
+		const userId = await addUser(db);
+		const { id } = await createReceiptIn(db, env.PHOTOS, {
+			userId,
+			photo: jpeg("a.jpg", 300),
+			thumb: jpeg("t.jpg", 20),
+			prefix: "",
+		});
+		const [row] = await db
+			.select()
+			.from(schema.receipts)
+			.where(eq(schema.receipts.id, id));
+		await db.insert(schema.ocrResults).values({
+			id: `${id}-ocr`,
+			receiptId: id,
+			width: 10,
+			height: 10,
+			lines: [],
+			fullText: "LATTE",
+			createdAt: new Date(),
+		});
+		await db
+			.insert(receiptsFts)
+			.values({ receiptId: id, fullText: "LATTE", merchant: "", notes: "" });
+
+		expect(await deleteReceiptIn(db, env.PHOTOS, userId, id)).toBe(true);
+
+		expect(
+			await db.select().from(schema.receipts).where(eq(schema.receipts.id, id)),
+		).toEqual([]);
+		expect(
+			await db
+				.select()
+				.from(schema.ocrResults)
+				.where(eq(schema.ocrResults.receiptId, id)),
+		).toEqual([]);
+		expect(
+			await db.select().from(receiptsFts).where(eq(receiptsFts.receiptId, id)),
+		).toEqual([]);
+		expect(await env.PHOTOS.head(row.objectKey)).toBeNull();
+		expect(await env.PHOTOS.head(row.thumbKey ?? "")).toBeNull();
+	});
+
+	it("won't delete someone else's receipt", async () => {
+		const db = testDb();
+		const owner = await addUser(db, "Owner");
+		const other = await addUser(db, "Other");
+		const { id } = await createReceiptIn(db, env.PHOTOS, {
+			userId: owner,
+			photo: jpeg(),
+			prefix: "",
+		});
+
+		expect(await deleteReceiptIn(db, env.PHOTOS, other, id)).toBe(false);
+		expect(await deleteReceiptIn(db, env.PHOTOS, other, "missing")).toBe(false);
+
+		const [row] = await db
+			.select()
+			.from(schema.receipts)
+			.where(eq(schema.receipts.id, id));
+		expect(row).toBeDefined();
+		expect(await env.PHOTOS.head(row.objectKey)).not.toBeNull();
 	});
 });
