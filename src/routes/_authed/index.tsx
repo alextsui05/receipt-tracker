@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { useRef, useState } from "react";
+import { type CropResult, CropScreen } from "#/components/CropScreen";
 import { authClient } from "#/lib/auth-client";
 import { isStuck, type ReceiptStatus } from "#/lib/receipt-constants";
 import { listReceipts, retryReceipt } from "#/server/receipts";
@@ -51,30 +52,46 @@ function Home() {
 				: false,
 	});
 
-	async function upload(files: FileList | null) {
-		if (!files?.length) return;
+	// Photos picked but not yet cropped. Each opens the crop screen in turn,
+	// and only the straightened crop and its thumbnail are uploaded.
+	const [pending, setPending] = useState<File[]>([]);
+	const [picked, setPicked] = useState(0);
+
+	function pick(files: FileList | null) {
+		if (files?.length) {
+			const list = Array.from(files);
+			setPending((p) => [...list, ...p]);
+			setPicked((n) => n + list.length);
+		}
+		if (input.current) input.current.value = "";
+	}
+
+	function next() {
+		setPending((p) => {
+			const rest = p.slice(1);
+			if (rest.length === 0) setPicked(0);
+			return rest;
+		});
+	}
+
+	async function upload({ photo, thumb }: CropResult) {
 		setUploading(true);
 		setError(null);
 		try {
-			// Cropping and straightening are the next step in the spec; for now
-			// the photo uploads as taken.
-			for (const file of Array.from(files)) {
-				const body = new FormData();
-				body.append("photo", file);
-				const res = await fetch("/api/receipts", { method: "POST", body });
-				if (!res.ok) {
-					const { error } = (await res.json().catch(() => ({}))) as {
-						error?: string;
-					};
-					throw new Error(error ?? "Upload failed.");
-				}
+			const body = new FormData();
+			body.append("photo", photo, "receipt.jpg");
+			body.append("thumb", thumb, "receipt.thumb.jpg");
+			const res = await fetch("/api/receipts", { method: "POST", body });
+			if (!res.ok) {
+				const { error } = (await res.json().catch(() => ({}))) as {
+					error?: string;
+				};
+				throw new Error(error ?? "Upload failed.");
 			}
+			next();
 			await queryClient.invalidateQueries({ queryKey: ["receipts"] });
-		} catch (err) {
-			setError(err instanceof Error ? err.message : "Upload failed.");
 		} finally {
 			setUploading(false);
-			if (input.current) input.current.value = "";
 		}
 	}
 
@@ -105,9 +122,26 @@ function Home() {
 					multiple
 					className="hidden"
 					disabled={uploading}
-					onChange={(e) => upload(e.target.files)}
+					onChange={(e) => pick(e.target.files)}
 				/>
 			</label>
+			{pending.length > 0 && (
+				<CropScreen
+					key={`${picked}-${pending.length}`}
+					file={pending[0]}
+					position={
+						picked > 1
+							? `${picked - pending.length + 1} of ${picked}`
+							: undefined
+					}
+					onAccept={upload}
+					onCancel={next}
+					onRetake={() => {
+						next();
+						input.current?.click();
+					}}
+				/>
+			)}
 			{error && <p className="mt-2 text-sm text-red-600">{error}</p>}
 
 			<ul className="mt-6 divide-y">
