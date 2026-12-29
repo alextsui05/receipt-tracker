@@ -76,3 +76,25 @@ jobs:
           call "r2 bucket objects list" "/accounts/$CF_ACCOUNT/r2/buckets/$BUCKET/objects?per_page=1"
           call "r2 buckets list" "/accounts/$CF_ACCOUNT/r2/buckets"
           call "workers account settings" "/accounts/$CF_ACCOUNT/workers/account-settings"
+      - name: Probe workers.dev
+        shell: bash
+        run: |
+          set -u
+          api=https://api.cloudflare.com/client/v4
+          note() { echo "::notice title=$1::$2"; }
+          call() {
+            local code ok errs
+            code=$(curl -sS -o /tmp/body.json -w '%{http_code}' -H "Authorization: Bearer $CF_TOKEN" "$api$2" || echo 000)
+            ok=$(jq -r '.success // "n/a"' /tmp/body.json 2>/dev/null || echo n/a)
+            errs=$(jq -c '[.errors[]? | {code, message}]' /tmp/body.json 2>/dev/null || echo '[]')
+            note "$1" "http=$code success=$ok errors=$errs"
+          }
+          [ -s /tmp/acc_id ] || exit 0
+          CF_ACCOUNT=$(cat /tmp/acc_id); echo "::add-mask::$CF_ACCOUNT"
+          curl -sS -H "Authorization: Bearer $CF_TOKEN" "$api/accounts/$CF_ACCOUNT/workers/scripts" -o /tmp/s.json
+          note "script count" "$(jq -r '.result | length' /tmp/s.json)"
+          note "meal tracker deployed here" "$(jq -r '[.result[].id] | index("meal-variety-tracker") != null' /tmp/s.json)"
+          first=$(jq -r '.result[0].id // empty' /tmp/s.json)
+          if [ -n "$first" ]; then call "first script workers.dev toggle" "/accounts/$CF_ACCOUNT/workers/scripts/$first/subdomain"; fi
+          call "account details" "/accounts/$CF_ACCOUNT"
+          call "workers.dev subdomain again" "/accounts/$CF_ACCOUNT/workers/subdomain"
