@@ -1,14 +1,37 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+	keepPreviousData,
+	useQuery,
+	useQueryClient,
+} from "@tanstack/react-query";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { type CropResult, CropScreen } from "#/components/CropScreen";
 import { authClient } from "#/lib/auth-client";
 import { isStuck, type ReceiptStatus } from "#/lib/receipt-constants";
-import { listReceipts, retryReceipt } from "#/server/receipts";
+import { type DatePreset, type MatchPart, presetRange } from "#/lib/search";
+import { listReceipts, retryReceipt, searchReceipts } from "#/server/receipts";
 
 export const Route = createFileRoute("/_authed/")({
 	component: Home,
 });
+
+const PRESETS: { id: DatePreset; label: string }[] = [
+	{ id: "any", label: "Any time" },
+	{ id: "month", label: "This month" },
+	{ id: "3months", label: "Last 3 months" },
+	{ id: "year", label: "This year" },
+	{ id: "custom", label: "Custom" },
+];
+
+/** The search box's value, settled after the typing stops for a moment. */
+function useSettled(value: string, ms = 300) {
+	const [settled, setSettled] = useState(value);
+	useEffect(() => {
+		const t = setTimeout(() => setSettled(value), ms);
+		return () => clearTimeout(t);
+	}, [value, ms]);
+	return settled;
+}
 
 const STATUS_LABEL: Record<ReceiptStatus, string> = {
 	queued: "Reading…",
@@ -39,13 +62,32 @@ function Home() {
 		}
 	}
 
+	// Search: keywords plus a date range. With neither, the plain list shows.
+	const [query, setQuery] = useState("");
+	const q = useSettled(query.trim());
+	const [preset, setPreset] = useState<DatePreset>("any");
+	const [customFrom, setCustomFrom] = useState("");
+	const [customTo, setCustomTo] = useState("");
+	const range =
+		preset === "custom"
+			? { from: customFrom || undefined, to: customTo || undefined }
+			: presetRange(preset);
+	const searching =
+		q !== "" || range.from !== undefined || range.to !== undefined;
+
 	const receipts = useQuery({
-		queryKey: ["receipts"],
-		queryFn: () => listReceipts(),
+		queryKey: ["receipts", searching ? { q, ...range } : "all"],
+		queryFn: () =>
+			searching
+				? searchReceipts({ data: { q: q || undefined, ...range } })
+				: listReceipts().then((rows) =>
+						rows.map((r) => ({ ...r, match: null as MatchPart[] | null })),
+					),
+		placeholderData: keepPreviousData,
 		// Poll every 3 seconds while any receipt on screen is still being read,
 		// but not for ones that look stuck.
-		refetchInterval: (q) =>
-			q.state.data?.some(
+		refetchInterval: (current) =>
+			current.state.data?.some(
 				(r) => (r.status === "queued" || r.status === "reading") && !isStuck(r),
 			)
 				? 3000
@@ -144,7 +186,64 @@ function Home() {
 			)}
 			{error && <p className="mt-2 text-sm text-red-600">{error}</p>}
 
-			<ul className="mt-6 divide-y">
+			<search className="mt-6 block">
+				<input
+					type="search"
+					enterKeyHint="search"
+					placeholder="Search words on receipts or store names"
+					aria-label="Search receipts"
+					className="w-full rounded border px-3 py-2"
+					value={query}
+					onChange={(e) => setQuery(e.target.value)}
+				/>
+				<div className="mt-2 flex flex-wrap gap-2">
+					{PRESETS.map((p) => (
+						<button
+							key={p.id}
+							type="button"
+							aria-pressed={preset === p.id}
+							className={`rounded-full border px-3 py-1 text-sm ${
+								preset === p.id ? "border-black bg-black text-white" : ""
+							}`}
+							onClick={() => setPreset(p.id)}
+						>
+							{p.label}
+						</button>
+					))}
+				</div>
+				{preset === "custom" && (
+					<div className="mt-2 flex items-center gap-2 text-sm">
+						<input
+							type="date"
+							aria-label="From"
+							className="min-w-0 flex-1 rounded border px-2 py-1"
+							value={customFrom}
+							max={customTo || undefined}
+							onChange={(e) => setCustomFrom(e.target.value)}
+						/>
+						<span>to</span>
+						<input
+							type="date"
+							aria-label="To"
+							className="min-w-0 flex-1 rounded border px-2 py-1"
+							value={customTo}
+							min={customFrom || undefined}
+							onChange={(e) => setCustomTo(e.target.value)}
+						/>
+					</div>
+				)}
+			</search>
+			{searching && receipts.data && (
+				<p className="mt-3 text-sm text-gray-500">
+					{receipts.data.length === 0
+						? "No receipts match."
+						: `${receipts.data.length}${receipts.data.length >= 50 ? "+" : ""} ${
+								receipts.data.length === 1 ? "receipt" : "receipts"
+							}`}
+				</p>
+			)}
+
+			<ul className="mt-3 divide-y">
 				{receipts.data?.map((r) => (
 					<li key={r.id} className="py-3">
 						<div className="flex items-center gap-3">
@@ -161,6 +260,7 @@ function Home() {
 									{r.receiptDateSource === "parsed" && " (read from receipt)"}
 									{!r.receiptDate && " (uploaded)"}
 								</p>
+								{r.match && <MatchLine parts={r.match} />}
 								{r.status === "failed" && r.ocrError && (
 									<p className="text-sm text-red-600">{r.ocrError}</p>
 								)}
@@ -198,9 +298,28 @@ function Home() {
 					</li>
 				))}
 			</ul>
-			{receipts.data?.length === 0 && (
+			{!searching && receipts.data?.length === 0 && (
 				<p className="mt-6 text-gray-500">No receipts yet.</p>
 			)}
 		</main>
+	);
+}
+
+/** The OCR line that matched a search, with the matched words marked. */
+function MatchLine({ parts }: { parts: MatchPart[] }) {
+	return (
+		<p className="mt-1 truncate text-sm text-gray-700">
+			{parts.map((p, i) =>
+				p.hit ? (
+					// biome-ignore lint/suspicious/noArrayIndexKey: parts never reorder
+					<mark key={i} className="rounded bg-yellow-200 px-0.5">
+						{p.text}
+					</mark>
+				) : (
+					// biome-ignore lint/suspicious/noArrayIndexKey: parts never reorder
+					<span key={i}>{p.text}</span>
+				),
+			)}
+		</p>
 	);
 }
