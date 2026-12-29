@@ -93,7 +93,6 @@ jobs:
           CF_ACCOUNT=$(cat /tmp/acc_id); echo "::add-mask::$CF_ACCOUNT"
           curl -sS -H "Authorization: Bearer $CF_TOKEN" "$api/accounts/$CF_ACCOUNT/workers/scripts" -o /tmp/s.json
           note "script count" "$(jq -r '.result | length' /tmp/s.json)"
-          note "meal tracker deployed here" "$(jq -r '[.result[].id] | index("meal-variety-tracker") != null' /tmp/s.json)"
           first=$(jq -r '.result[0].id // empty' /tmp/s.json)
           if [ -n "$first" ]; then call "first script workers.dev toggle" "/accounts/$CF_ACCOUNT/workers/scripts/$first/subdomain"; fi
           call "account details" "/accounts/$CF_ACCOUNT"
