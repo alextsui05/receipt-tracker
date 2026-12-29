@@ -88,10 +88,28 @@ describe("outputSize", () => {
 		expect(height).toBe(Math.round(Math.hypot(10, 290)));
 	});
 
-	it("caps the long side at 4000 px and keeps the shape", () => {
-		const { width, height } = outputSize(fullQuad(3000, 9000));
+	it("caps the width at 1200 px and keeps the shape", () => {
+		const { width, height } = outputSize(fullQuad(3000, 6000));
+		expect(width).toBe(1200);
+		expect(height).toBe(2400);
+	});
+
+	it("caps the short side when the box is sideways", () => {
+		const { width, height } = outputSize(fullQuad(6000, 3000));
+		expect(width).toBe(2400);
+		expect(height).toBe(1200);
+	});
+
+	it("caps a long receipt at 4000 px tall, narrower than 1200", () => {
+		const { width, height } = outputSize(fullQuad(1000, 8000));
 		expect(height).toBe(4000);
-		expect(width).toBe(1333);
+		expect(width).toBe(500);
+	});
+
+	it("never enlarges a small crop", () => {
+		const { width, height } = outputSize(fullQuad(800, 1500));
+		expect(width).toBe(800);
+		expect(height).toBe(1500);
 	});
 });
 
