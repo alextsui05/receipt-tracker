@@ -1,0 +1,61 @@
+name: Cloudflare token check
+
+# Read-only checks of what the CLOUDFLARE_API_TOKEN secret can reach.
+# Every call is a GET; nothing in the Cloudflare account changes.
+# Results are written as annotations with HTTP status codes only.
+
+on:
+  push:
+    branches: [ci/cloudflare-token-check]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      BUCKET: receipt-tracker
+    steps:
+      - name: Check
+        shell: bash
+        run: |
+          set -u
+          api=https://api.cloudflare.com/client/v4
+          note() { echo "::notice title=$1::$2"; }
+          call() { # name path
+            local out code ok errs
+            out=$(curl -sS -o /tmp/body.json -w '%{http_code}' -H "Authorization: Bearer $CF_TOKEN" "$api$2" || echo 000)
+            code=$out
+            ok=$(jq -r '.success // "n/a"' /tmp/body.json 2>/dev/null || echo n/a)
+            errs=$(jq -c '[.errors[]? | {code, message}]' /tmp/body.json 2>/dev/null || echo '[]')
+            note "$1" "http=$code success=$ok errors=$errs"
+          }
+          if [ -z "$CF_TOKEN" ]; then note "token secret" "missing"; exit 0; fi
+          note "token secret" "present"
+          if [ -z "$CF_ACCOUNT" ]; then
+            note "account id secret" "missing; trying to discover the account from the token"
+            curl -sS -H "Authorization: Bearer $CF_TOKEN" "$api/accounts" -o /tmp/acc.json || true
+            CF_ACCOUNT=$(jq -r '.result[0].id // empty' /tmp/acc.json 2>/dev/null || true)
+            n=$(jq -r '.result | length' /tmp/acc.json 2>/dev/null || echo 0)
+            if [ -n "$CF_ACCOUNT" ]; then echo "::add-mask::$CF_ACCOUNT"; fi
+            note "accounts visible to token" "count=$n"
+          else
+            note "account id secret" "present"
+          fi
+          call "user token verify" "/user/tokens/verify"
+          if [ -n "$CF_ACCOUNT" ]; then
+            call "account token verify" "/accounts/$CF_ACCOUNT/tokens/verify"
+            call "workers scripts list" "/accounts/$CF_ACCOUNT/workers/scripts"
+            call "workers.dev subdomain" "/accounts/$CF_ACCOUNT/workers/subdomain"
+            sub=$(jq -r 'if .result.subdomain then "set" else "not set" end' /tmp/body.json 2>/dev/null || echo unknown)
+            note "workers.dev subdomain state" "$sub"
+            call "d1 list" "/accounts/$CF_ACCOUNT/d1/database"
+            call "queues list" "/accounts/$CF_ACCOUNT/queues"
+            call "r2 bucket get" "/accounts/$CF_ACCOUNT/r2/buckets/$BUCKET"
+            call "r2 bucket objects list" "/accounts/$CF_ACCOUNT/r2/buckets/$BUCKET/objects?per_page=1"
+            call "r2 buckets list" "/accounts/$CF_ACCOUNT/r2/buckets"
+          fi
