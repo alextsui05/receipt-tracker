@@ -9,7 +9,7 @@ Stack: TanStack Start on Cloudflare Workers, D1 with Drizzle, R2 for photos, a C
 - `cloudflare.config.ts`: the Worker, its bindings and the OCR queue consumer. Production and Previews get different D1 databases and bucket prefixes (`ctx.isPreview`).
 - `src/server.ts`: the Worker entrypoint. TanStack Start serves requests; `queue()` reads receipts one at a time.
 - `src/db/schema.ts`: `receipts` and `ocr_results`, plus Better Auth's tables in `auth-schema.ts`. `migrations/0001_receipts_fts.sql` adds the `receipts_fts` trigram search table and the date index, which drizzle-kit can't write.
-- `src/server/receipts.server.ts`: storing uploads in R2 and listing receipts. `src/server/ocr.server.ts`: one OCR attempt and what to do with each paddleocr-app answer (save, retry, or fail with a plain reason). `src/server/ocr-dispatch.server.ts`: sends to the queue in production, and reads in the background in Previews, which have no queue consumer.
+- `src/server/receipts.server.ts`: storing uploads in R2 and listing receipts. `src/server/ocr.server.ts`: one OCR attempt and what to do with each paddleocr-app answer (save, retry, or fail with a plain reason). `src/server/ocr-dispatch.server.ts`: sends to the queue in production, and in Previews, which have no queue consumer, reads the receipt before the upload or Try again answers.
 - Routes: `/sign-in`, `/` (receipt list and Add receipt), `POST /api/receipts` (multipart `photo`, optional `thumb`), `GET /api/receipts/:id/photo` (`?size=thumb`), `/api/auth/*`.
 
 Not built yet, from the spec: the crop and straighten screen, the receipt view with the text overlay, date and merchant guesses, search, and editing.
@@ -46,7 +46,7 @@ pnpm db:migrate:local            # creates the local D1 tables
 pnpm dev                         # http://localhost:3000
 ```
 
-The email sign-in link is printed in the dev server output. Uploads go to a local R2 simulation, and the local queue consumer runs too; with `OCR_API_URL` empty, receipts show "OCR is not set up yet".
+The email sign-in link is printed in the dev server output. Uploads go to a local R2 simulation, and the local queue consumer runs too; without `OCR_API_KEY` in `.dev.vars`, paddleocr-app refuses the request and receipts show "OCR is not set up yet".
 
 Other scripts: `pnpm test` (Vitest in the Workers runtime against local D1 and R2), `pnpm typecheck`, `pnpm check` (Biome), `pnpm build`.
 

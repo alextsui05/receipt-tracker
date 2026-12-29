@@ -1,11 +1,13 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, or, sql } from "drizzle-orm";
 import type { Db } from "#/db";
 import { schema } from "#/db";
 import { newId } from "#/lib/ids";
 import {
 	MAX_PHOTO_BYTES,
 	MAX_THUMB_BYTES,
+	type ReceiptDateSource,
 	type ReceiptStatus,
+	STUCK_AFTER_MS,
 } from "#/lib/receipt-constants";
 
 const IMAGE_TYPES: Record<string, string> = {
@@ -75,9 +77,13 @@ export type ReceiptListItem = {
 	status: ReceiptStatus;
 	ocrError: string | null;
 	receiptDate: string | null;
+	receiptDateSource: ReceiptDateSource;
 	merchant: string | null;
+	/** The newest OCR result's text, or null before OCR has finished. */
+	text: string | null;
 	hasThumb: boolean;
 	createdAt: number;
+	updatedAt: number;
 };
 
 /** The user's receipts, newest upload first. */
@@ -92,18 +98,28 @@ export async function listReceiptsIn(
 			status: schema.receipts.status,
 			ocrError: schema.receipts.ocrError,
 			receiptDate: schema.receipts.receiptDate,
+			receiptDateSource: schema.receipts.receiptDateSource,
 			merchant: schema.receipts.merchant,
+			// Raw names: Drizzle leaves columns unqualified inside sql``, which
+			// would make "id" mean ocr_results.id in the subquery.
+			text: sql<string | null>`(
+				SELECT o.full_text FROM ocr_results o
+				WHERE o.receipt_id = "receipts"."id"
+				ORDER BY o.created_at DESC LIMIT 1
+			)`,
 			thumbKey: schema.receipts.thumbKey,
 			createdAt: schema.receipts.createdAt,
+			updatedAt: schema.receipts.updatedAt,
 		})
 		.from(schema.receipts)
 		.where(eq(schema.receipts.userId, userId))
 		.orderBy(desc(schema.receipts.createdAt))
 		.limit(limit);
-	return rows.map(({ thumbKey, createdAt, ...r }) => ({
+	return rows.map(({ thumbKey, createdAt, updatedAt, ...r }) => ({
 		...r,
 		hasThumb: thumbKey !== null,
 		createdAt: createdAt.getTime(),
+		updatedAt: updatedAt.getTime(),
 	}));
 }
 
@@ -127,4 +143,41 @@ export async function findOwnedReceiptIn(
 		)
 		.limit(1);
 	return row ?? null;
+}
+
+/**
+ * Puts a failed or stuck receipt back in line for OCR, with its tries reset.
+ * Stuck means still queued or reading after STUCK_AFTER_MS. Returns false if
+ * the receipt isn't the user's or is neither. The caller starts OCR.
+ */
+export async function resetReceiptForRetryIn(
+	db: Db,
+	userId: string,
+	receiptId: string,
+	now = new Date(),
+) {
+	const stuckBefore = new Date(now.getTime() - STUCK_AFTER_MS);
+	const rows = await db
+		.update(schema.receipts)
+		.set({
+			status: "queued",
+			ocrAttempts: 0,
+			ocrError: null,
+			updatedAt: now,
+		})
+		.where(
+			and(
+				eq(schema.receipts.id, receiptId),
+				eq(schema.receipts.userId, userId),
+				or(
+					eq(schema.receipts.status, "failed"),
+					and(
+						inArray(schema.receipts.status, ["queued", "reading"]),
+						lt(schema.receipts.updatedAt, stuckBefore),
+					),
+				),
+			),
+		)
+		.returning({ id: schema.receipts.id });
+	return rows.length > 0;
 }

@@ -6,9 +6,9 @@ import { bindings, defineConfig, triggers } from "cf/config";
 const PRODUCTION_ORIGIN = "https://receipt-tracker.alextsui05.workers.dev";
 // TODO(setup): an address on a domain onboarded in Cloudflare Email Service.
 const EMAIL_FROM = "Receipt tracker <no-reply@atsui.click>";
-// TODO(setup): paddleocr-app's base URL. Empty means OCR isn't set up yet, and
+// paddleocr-app on Modal. Empty would mean OCR isn't set up yet, and
 // receipts show "OCR is not set up yet" instead of being read.
-const OCR_API_URL = "";
+const OCR_API_URL = "https://alextsui05--paddleocr-app-web.us-east.modal.run";
 
 // D1 databases. Production and Previews use separate databases so a pull
 // request's migrations and test data never touch real receipts.
