@@ -4,7 +4,7 @@ import { schema } from "#/db";
 import { receiptsFts } from "#/db/fts";
 import type { OcrLine } from "#/db/schema";
 import { newId } from "#/lib/ids";
-import { guessMerchant, guessReceiptDate } from "#/lib/receipt-guess";
+import { guessesFromLines } from "#/server/receipts.server";
 
 /** Waits between retries after a 5xx, timeout or network error. */
 export const RETRY_DELAYS_SECONDS = [30, 120, 600, 1800];
@@ -201,31 +201,26 @@ async function fail(
  */
 async function saveResult(db: Db, receiptId: string, body: OcrResponse) {
 	const now = new Date();
-	const texts = body.lines.map((l) => l.text);
-	const fullText = texts.join("\n");
+	const fullText = body.lines.map((l) => l.text).join("\n");
 	const [receipt] = await db
 		.select({
 			merchant: schema.receipts.merchant,
 			notes: schema.receipts.notes,
 			receiptDateSource: schema.receipts.receiptDateSource,
+			editedLines: schema.receipts.editedLines,
+			editedText: schema.receipts.editedText,
 			createdAt: schema.receipts.createdAt,
 		})
 		.from(schema.receipts)
 		.where(eq(schema.receipts.id, receiptId));
 
-	// A date the user set stays. A parsed one is guessed again from the new text.
-	const dateUpdate =
-		receipt?.receiptDateSource === "user"
-			? {}
-			: (() => {
-					const date = guessReceiptDate(texts, receipt?.createdAt ?? now);
-					return {
-						receiptDate: date,
-						receiptDateSource: date ? ("parsed" as const) : ("none" as const),
-					};
-				})();
-	// The merchant is only filled in while it's empty, so an edit is never lost.
-	const merchant = receipt?.merchant ?? guessMerchant(texts);
+	// Lines you corrected stay shown and searched; the new result is kept
+	// underneath. Guesses come from whichever lines are shown.
+	const shownLines = receipt?.editedLines ?? body.lines;
+	const guesses = guessesFromLines(
+		shownLines.map((l) => l.text),
+		receipt ?? { merchant: null, receiptDateSource: "none", createdAt: now },
+	);
 
 	await db.batch([
 		db.insert(schema.ocrResults).values({
@@ -241,8 +236,8 @@ async function saveResult(db: Db, receiptId: string, body: OcrResponse) {
 		db.delete(receiptsFts).where(eq(receiptsFts.receiptId, receiptId)),
 		db.insert(receiptsFts).values({
 			receiptId,
-			fullText,
-			merchant: merchant ?? "",
+			fullText: receipt?.editedText ?? fullText,
+			merchant: guesses.merchant ?? "",
 			notes: receipt?.notes ?? "",
 		}),
 		db
@@ -250,8 +245,7 @@ async function saveResult(db: Db, receiptId: string, body: OcrResponse) {
 			.set({
 				status: "done",
 				ocrError: null,
-				merchant,
-				...dateUpdate,
+				...guesses,
 				updatedAt: now,
 			})
 			.where(eq(schema.receipts.id, receiptId)),

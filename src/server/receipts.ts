@@ -1,10 +1,15 @@
+import { notFound } from "@tanstack/react-router";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { getDb } from "#/db";
+import { MAX_LINE_LENGTH, MAX_LINES } from "#/lib/line-edits";
 import { startOcr } from "#/server/ocr-dispatch.server";
 import {
+	discardLineEditsIn,
+	getReceiptIn,
 	listReceiptsIn,
 	resetReceiptForRetryIn,
+	saveReceiptLinesIn,
 	searchReceiptsIn,
 } from "#/server/receipts.server";
 import { requireUserId } from "#/server/session.server";
@@ -43,3 +48,56 @@ export const searchReceipts = createServerFn({ method: "GET" })
 	.handler(async ({ data }) =>
 		searchReceiptsIn(getDb(), await requireUserId(), data),
 	);
+
+const receiptId = z.object({ receiptId: z.string().min(1).max(64) });
+
+/** One of the signed-in user's receipts with its lines, for its own page. */
+export const getReceipt = createServerFn({ method: "GET" })
+	.validator(receiptId)
+	.handler(async ({ data }) => {
+		const receipt = await getReceiptIn(
+			getDb(),
+			await requireUserId(),
+			data.receiptId,
+		);
+		if (!receipt) throw notFound();
+		return receipt;
+	});
+
+/** Saves your corrected lines; see saveReceiptLinesIn. */
+export const saveReceiptLines = createServerFn({ method: "POST" })
+	.validator(
+		receiptId.extend({
+			lines: z
+				.array(
+					z.object({
+						key: z.string().max(64).optional(),
+						text: z.string().max(MAX_LINE_LENGTH),
+					}),
+				)
+				.max(MAX_LINES),
+		}),
+	)
+	.handler(async ({ data }) => {
+		const ok = await saveReceiptLinesIn(
+			getDb(),
+			await requireUserId(),
+			data.receiptId,
+			data.lines,
+		);
+		if (!ok) throw notFound();
+		return { ok: true };
+	});
+
+/** Goes back to the lines OCR read, dropping your corrections. */
+export const discardLineEdits = createServerFn({ method: "POST" })
+	.validator(receiptId)
+	.handler(async ({ data }) => {
+		const ok = await discardLineEditsIn(
+			getDb(),
+			await requireUserId(),
+			data.receiptId,
+		);
+		if (!ok) throw notFound();
+		return { ok: true };
+	});

@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as AuthedRouteImport } from './routes/_authed'
 import { Route as SignInRouteImport } from './routes/sign-in'
 import { Route as AuthedIndexRouteImport } from './routes/_authed/index'
+import { Route as AuthedReceiptsReceiptIdRouteImport } from './routes/_authed/receipts.$receiptId'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
 import { Route as ApiReceiptsIndexRouteImport } from './routes/api/receipts/index'
 import { Route as ApiReceiptsReceiptIdPhotoRouteImport } from './routes/api/receipts/$receiptId.photo'
@@ -28,6 +29,11 @@ const SignInRoute = SignInRouteImport.update({
 const AuthedIndexRoute = AuthedIndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => AuthedRoute,
+} as any)
+const AuthedReceiptsReceiptIdRoute = AuthedReceiptsReceiptIdRouteImport.update({
+  id: '/receipts/$receiptId',
+  path: '/receipts/$receiptId',
   getParentRoute: () => AuthedRoute,
 } as any)
 const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
@@ -50,6 +56,7 @@ const ApiReceiptsReceiptIdPhotoRoute =
 export interface FileRoutesByFullPath {
   '/': typeof AuthedIndexRoute
   '/sign-in': typeof SignInRoute
+  '/receipts/$receiptId': typeof AuthedReceiptsReceiptIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/receipts/': typeof ApiReceiptsIndexRoute
   '/api/receipts/$receiptId/photo': typeof ApiReceiptsReceiptIdPhotoRoute
@@ -57,6 +64,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/sign-in': typeof SignInRoute
   '/': typeof AuthedIndexRoute
+  '/receipts/$receiptId': typeof AuthedReceiptsReceiptIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/receipts': typeof ApiReceiptsIndexRoute
   '/api/receipts/$receiptId/photo': typeof ApiReceiptsReceiptIdPhotoRoute
@@ -66,6 +74,7 @@ export interface FileRoutesById {
   '/_authed': typeof AuthedRouteWithChildren
   '/sign-in': typeof SignInRoute
   '/_authed/': typeof AuthedIndexRoute
+  '/_authed/receipts/$receiptId': typeof AuthedReceiptsReceiptIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/receipts/': typeof ApiReceiptsIndexRoute
   '/api/receipts/$receiptId/photo': typeof ApiReceiptsReceiptIdPhotoRoute
@@ -75,6 +84,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/sign-in'
+    | '/receipts/$receiptId'
     | '/api/auth/$'
     | '/api/receipts/'
     | '/api/receipts/$receiptId/photo'
@@ -82,6 +92,7 @@ export interface FileRouteTypes {
   to:
     | '/sign-in'
     | '/'
+    | '/receipts/$receiptId'
     | '/api/auth/$'
     | '/api/receipts'
     | '/api/receipts/$receiptId/photo'
@@ -90,6 +101,7 @@ export interface FileRouteTypes {
     | '/_authed'
     | '/sign-in'
     | '/_authed/'
+    | '/_authed/receipts/$receiptId'
     | '/api/auth/$'
     | '/api/receipts/'
     | '/api/receipts/$receiptId/photo'
@@ -126,6 +138,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthedIndexRouteImport
       parentRoute: typeof AuthedRoute
     }
+    '/_authed/receipts/$receiptId': {
+      id: '/_authed/receipts/$receiptId'
+      path: '/receipts/$receiptId'
+      fullPath: '/receipts/$receiptId'
+      preLoaderRoute: typeof AuthedReceiptsReceiptIdRouteImport
+      parentRoute: typeof AuthedRoute
+    }
     '/api/auth/$': {
       id: '/api/auth/$'
       path: '/api/auth/$'
@@ -152,10 +171,12 @@ declare module '@tanstack/react-router' {
 
 interface AuthedRouteChildren {
   AuthedIndexRoute: typeof AuthedIndexRoute
+  AuthedReceiptsReceiptIdRoute: typeof AuthedReceiptsReceiptIdRoute
 }
 
 const AuthedRouteChildren: AuthedRouteChildren = {
   AuthedIndexRoute: AuthedIndexRoute,
+  AuthedReceiptsReceiptIdRoute: AuthedReceiptsReceiptIdRoute,
 }
 
 const AuthedRouteWithChildren =
