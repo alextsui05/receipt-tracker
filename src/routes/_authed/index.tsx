@@ -7,6 +7,7 @@ import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { type CropResult, CropScreen } from "#/components/CropScreen";
 import { authClient } from "#/lib/auth-client";
+import { warmUpOcr } from "#/lib/ocr-warmup";
 import { isStuck, type ReceiptStatus } from "#/lib/receipt-constants";
 import { type DatePreset, type MatchPart, presetRange } from "#/lib/search";
 import { listReceipts, retryReceipt, searchReceipts } from "#/server/receipts";
@@ -164,6 +165,9 @@ function Home() {
 					multiple
 					className="hidden"
 					disabled={uploading}
+					// Opening the camera wakes OCR, so it's ready by the time the
+					// crop is accepted. Retake clicks this input too.
+					onClick={() => warmUpOcr()}
 					onChange={(e) => pick(e.target.files)}
 				/>
 			</label>

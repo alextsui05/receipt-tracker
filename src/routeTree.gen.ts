@@ -14,6 +14,7 @@ import { Route as SignInRouteImport } from './routes/sign-in'
 import { Route as AuthedIndexRouteImport } from './routes/_authed/index'
 import { Route as AuthedReceiptsReceiptIdRouteImport } from './routes/_authed/receipts.$receiptId'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
+import { Route as ApiOcrWarmRouteImport } from './routes/api/ocr/warm'
 import { Route as ApiReceiptsIndexRouteImport } from './routes/api/receipts/index'
 import { Route as ApiReceiptsReceiptIdPhotoRouteImport } from './routes/api/receipts/$receiptId.photo'
 
@@ -41,6 +42,11 @@ const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
   path: '/api/auth/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiOcrWarmRoute = ApiOcrWarmRouteImport.update({
+  id: '/api/ocr/warm',
+  path: '/api/ocr/warm',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiReceiptsIndexRoute = ApiReceiptsIndexRouteImport.update({
   id: '/api/receipts/',
   path: '/api/receipts/',
@@ -58,6 +64,7 @@ export interface FileRoutesByFullPath {
   '/sign-in': typeof SignInRoute
   '/receipts/$receiptId': typeof AuthedReceiptsReceiptIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/ocr/warm': typeof ApiOcrWarmRoute
   '/api/receipts/': typeof ApiReceiptsIndexRoute
   '/api/receipts/$receiptId/photo': typeof ApiReceiptsReceiptIdPhotoRoute
 }
@@ -66,6 +73,7 @@ export interface FileRoutesByTo {
   '/': typeof AuthedIndexRoute
   '/receipts/$receiptId': typeof AuthedReceiptsReceiptIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/ocr/warm': typeof ApiOcrWarmRoute
   '/api/receipts': typeof ApiReceiptsIndexRoute
   '/api/receipts/$receiptId/photo': typeof ApiReceiptsReceiptIdPhotoRoute
 }
@@ -76,6 +84,7 @@ export interface FileRoutesById {
   '/_authed/': typeof AuthedIndexRoute
   '/_authed/receipts/$receiptId': typeof AuthedReceiptsReceiptIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/ocr/warm': typeof ApiOcrWarmRoute
   '/api/receipts/': typeof ApiReceiptsIndexRoute
   '/api/receipts/$receiptId/photo': typeof ApiReceiptsReceiptIdPhotoRoute
 }
@@ -86,6 +95,7 @@ export interface FileRouteTypes {
     | '/sign-in'
     | '/receipts/$receiptId'
     | '/api/auth/$'
+    | '/api/ocr/warm'
     | '/api/receipts/'
     | '/api/receipts/$receiptId/photo'
   fileRoutesByTo: FileRoutesByTo
@@ -94,6 +104,7 @@ export interface FileRouteTypes {
     | '/'
     | '/receipts/$receiptId'
     | '/api/auth/$'
+    | '/api/ocr/warm'
     | '/api/receipts'
     | '/api/receipts/$receiptId/photo'
   id:
@@ -103,6 +114,7 @@ export interface FileRouteTypes {
     | '/_authed/'
     | '/_authed/receipts/$receiptId'
     | '/api/auth/$'
+    | '/api/ocr/warm'
     | '/api/receipts/'
     | '/api/receipts/$receiptId/photo'
   fileRoutesById: FileRoutesById
@@ -111,6 +123,7 @@ export interface RootRouteChildren {
   AuthedRoute: typeof AuthedRouteWithChildren
   SignInRoute: typeof SignInRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
+  ApiOcrWarmRoute: typeof ApiOcrWarmRoute
   ApiReceiptsIndexRoute: typeof ApiReceiptsIndexRoute
   ApiReceiptsReceiptIdPhotoRoute: typeof ApiReceiptsReceiptIdPhotoRoute
 }
@@ -152,6 +165,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiAuthSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/ocr/warm': {
+      id: '/api/ocr/warm'
+      path: '/api/ocr/warm'
+      fullPath: '/api/ocr/warm'
+      preLoaderRoute: typeof ApiOcrWarmRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/receipts/': {
       id: '/api/receipts/'
       path: '/api/receipts'
@@ -186,6 +206,7 @@ const rootRouteChildren: RootRouteChildren = {
   AuthedRoute: AuthedRouteWithChildren,
   SignInRoute: SignInRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
+  ApiOcrWarmRoute: ApiOcrWarmRoute,
   ApiReceiptsIndexRoute: ApiReceiptsIndexRoute,
   ApiReceiptsReceiptIdPhotoRoute: ApiReceiptsReceiptIdPhotoRoute,
 }
