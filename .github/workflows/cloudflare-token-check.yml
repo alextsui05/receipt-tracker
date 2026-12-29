@@ -98,3 +98,23 @@ jobs:
           if [ -n "$first" ]; then call "first script workers.dev toggle" "/accounts/$CF_ACCOUNT/workers/scripts/$first/subdomain"; fi
           call "account details" "/accounts/$CF_ACCOUNT"
           call "workers.dev subdomain again" "/accounts/$CF_ACCOUNT/workers/subdomain"
+      - name: Compare accounts
+        shell: bash
+        env:
+          SECRET_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -u
+          api=https://api.cloudflare.com/client/v4
+          note() { echo "::notice title=$1::$2"; }
+          curl -sS -H "Authorization: Bearer $CF_TOKEN" "$api/accounts?per_page=50" -o /tmp/accs.json
+          note "accounts the token sees" "http_ok=$(jq -r '.success' /tmp/accs.json) count=$(jq -r '.result | length' /tmp/accs.json)"
+          trimmed=$(printf '%s' "$SECRET_ACCOUNT" | tr -d '[:space:]')
+          note "account id secret format" "length=${#SECRET_ACCOUNT} trimmed_length=${#trimmed} hex32=$( [[ "$trimmed" =~ ^[0-9a-f]{32}$ ]] && echo yes || echo no)"
+          note "secret account among token accounts" "$(jq -r --arg a "$trimmed" '[.result[].id] | index($a) != null' /tmp/accs.json)"
+          i=0
+          for id in $(jq -r '.result[].id' /tmp/accs.json); do
+            echo "::add-mask::$id"
+            n=$(curl -sS -H "Authorization: Bearer $CF_TOKEN" "$api/accounts/$id/workers/scripts" | jq -r 'if .success then (.result|length|tostring) else "refused" end')
+            note "account $i" "is_secret_account=$([ "$id" = "$trimmed" ] && echo yes || echo no) workers=$n type=$(jq -r --arg a "$id" '.result[] | select(.id==$a) | .type' /tmp/accs.json)"
+            i=$((i+1))
+          done
