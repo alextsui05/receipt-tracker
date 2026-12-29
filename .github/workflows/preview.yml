@@ -1,0 +1,74 @@
+name: Preview
+
+# Gives each pull request its own Preview at
+# https://pr-<number>-receipt-tracker.alextsui05.workers.dev and comments the
+# link on the pull request. Previews use the receipt-tracker-preview D1
+# database and the `preview/` prefix in the bucket, and are deleted when the
+# pull request closes.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+  CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+  # Must match D1_PREVIEW in cloudflare.config.ts.
+  D1_PREVIEW_ID: 8fb15573-d1af-429c-8f08-093a8bbe95ce
+  PREVIEW_NAME: pr-${{ github.event.pull_request.number }}
+  PREVIEW_URL: https://pr-${{ github.event.pull_request.number }}-receipt-tracker.alextsui05.workers.dev
+
+jobs:
+  preview:
+    # Pull requests from forks don't get the repo's secrets.
+    if: github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      - name: Write secrets file
+        env:
+          BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          OCR_API_KEY: ${{ secrets.OCR_API_KEY }}
+        run: .github/scripts/write-secrets.sh "$RUNNER_TEMP/secrets.json"
+      - name: Apply D1 migrations to the preview database
+        run: pnpm exec cf d1 migrations apply "$D1_PREVIEW_ID"
+      - name: Deploy Preview
+        run: pnpm exec cf previews deploy --preview-name "$PREVIEW_NAME" --secrets-file "$RUNNER_TEMP/secrets.json"
+      - name: Comment the link
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const marker = "<!-- receipt-tracker-preview -->";
+            const sha = context.payload.pull_request.head.sha.slice(0, 7);
+            const body = `${marker}\nPreview for ${sha}: ${process.env.PREVIEW_URL}\n\nIt uses the preview database, so sign in there separately. Google sign-in only works on the production address; use the email link here.`;
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.pull_request.number;
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number });
+            const mine = comments.find((c) => c.body?.includes(marker));
+            if (mine) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            }
+      - name: Summary
+        run: echo "Preview at $PREVIEW_URL" >> "$GITHUB_STEP_SUMMARY"
+
+  cleanup:
+    if: github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      - name: Delete Preview
+        run: pnpm exec cf previews delete "$PREVIEW_NAME" --worker receipt-tracker --force || echo "No Preview to delete."

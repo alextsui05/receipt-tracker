@@ -1,0 +1,7 @@
+# Local secrets for `pnpm dev`. Copy to .dev.vars (git-ignored).
+BETTER_AUTH_SECRET=generate-with-openssl-rand-base64-32
+# Optional: Google sign-in turns on when both are set.
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+# Optional until OCR_API_URL is set in cloudflare.config.ts.
+OCR_API_KEY=
