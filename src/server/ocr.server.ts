@@ -4,6 +4,7 @@ import { schema } from "#/db";
 import { receiptsFts } from "#/db/fts";
 import type { OcrLine } from "#/db/schema";
 import { newId } from "#/lib/ids";
+import { guessMerchant, guessReceiptDate } from "#/lib/receipt-guess";
 
 /** Waits between retries after a 5xx, timeout or network error. */
 export const RETRY_DELAYS_SECONDS = [30, 120, 600, 1800];
@@ -27,12 +28,25 @@ export type OcrOutcome =
 	/** The receipt was deleted before OCR ran. */
 	| { kind: "gone" };
 
+// paddleocr-app's POST /api/ocr answer. It also sends image_id, which points
+// at its own short-lived copy of the image and isn't kept. It reports ocr_ms
+// only in its logs today, so ocr_ms is read if it's ever added to the body.
 type OcrResponse = {
 	width: number;
 	height: number;
 	lines: OcrLine[];
 	ocr_ms?: number;
 };
+
+function isOcrResponse(body: unknown): body is OcrResponse {
+	const b = body as OcrResponse | null;
+	return (
+		typeof b?.width === "number" &&
+		typeof b.height === "number" &&
+		Array.isArray(b.lines) &&
+		b.lines.every((l) => typeof l?.text === "string")
+	);
+}
 
 /**
  * Reads one receipt with paddleocr-app and saves the result. `attempt` counts
@@ -101,7 +115,11 @@ export async function readReceipt(
 	}
 
 	if (res.ok) {
-		const body = (await res.json()) as OcrResponse;
+		const body: unknown = await res.json().catch(() => null);
+		if (!isOcrResponse(body)) {
+			console.error("OCR answered with an unexpected body", { receiptId });
+			return fail(db, receiptId, "OCR sent back something unexpected.");
+		}
 		await saveResult(db, receiptId, body);
 		return { kind: "done" };
 	}
@@ -160,17 +178,38 @@ async function fail(
 	return { kind: "failed", reason };
 }
 
-/** Saves an OCR result, refreshes the search row and marks the receipt done. */
+/**
+ * Saves an OCR result, guesses the purchase date and merchant where the user
+ * hasn't set them, refreshes the search row and marks the receipt done.
+ */
 async function saveResult(db: Db, receiptId: string, body: OcrResponse) {
 	const now = new Date();
-	const fullText = body.lines.map((l) => l.text).join("\n");
+	const texts = body.lines.map((l) => l.text);
+	const fullText = texts.join("\n");
 	const [receipt] = await db
 		.select({
 			merchant: schema.receipts.merchant,
 			notes: schema.receipts.notes,
+			receiptDateSource: schema.receipts.receiptDateSource,
+			createdAt: schema.receipts.createdAt,
 		})
 		.from(schema.receipts)
 		.where(eq(schema.receipts.id, receiptId));
+
+	// A date the user set stays. A parsed one is guessed again from the new text.
+	const dateUpdate =
+		receipt?.receiptDateSource === "user"
+			? {}
+			: (() => {
+					const date = guessReceiptDate(texts, receipt?.createdAt ?? now);
+					return {
+						receiptDate: date,
+						receiptDateSource: date ? ("parsed" as const) : ("none" as const),
+					};
+				})();
+	// The merchant is only filled in while it's empty, so an edit is never lost.
+	const merchant = receipt?.merchant ?? guessMerchant(texts);
+
 	await db.batch([
 		db.insert(schema.ocrResults).values({
 			id: newId(),
@@ -186,12 +225,18 @@ async function saveResult(db: Db, receiptId: string, body: OcrResponse) {
 		db.insert(receiptsFts).values({
 			receiptId,
 			fullText,
-			merchant: receipt?.merchant ?? "",
+			merchant: merchant ?? "",
 			notes: receipt?.notes ?? "",
 		}),
 		db
 			.update(schema.receipts)
-			.set({ status: "done", ocrError: null, updatedAt: now })
+			.set({
+				status: "done",
+				ocrError: null,
+				merchant,
+				...dateUpdate,
+				updatedAt: now,
+			})
 			.where(eq(schema.receipts.id, receiptId)),
 	]);
 }

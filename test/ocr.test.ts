@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { Db } from "#/db";
 import { schema } from "#/db";
 import { MAX_RETRIES, type OcrDeps, readReceipt } from "#/server/ocr.server";
+import { listReceiptsIn, resetFailedReceiptIn } from "#/server/receipts.server";
 import { addReceipt, testDb } from "./helpers";
 
 const OCR_BODY = {
@@ -80,6 +81,10 @@ describe("readReceipt", () => {
 			status: "done",
 			ocrAttempts: 1,
 			ocrError: null,
+			// No date on this receipt, so search falls back to the upload date.
+			receiptDate: null,
+			receiptDateSource: "none",
+			merchant: "STARBUCKS #1234",
 		});
 		const [result] = await db
 			.select()
@@ -87,6 +92,9 @@ describe("readReceipt", () => {
 			.where(eq(schema.ocrResults.receiptId, receiptId));
 		expect(result.fullText).toBe("STARBUCKS #1234\nLATTE 5.25");
 		expect(result.lines).toHaveLength(2);
+
+		const [listed] = await listReceiptsIn(db, row.userId);
+		expect(listed.text).toBe("STARBUCKS #1234\nLATTE 5.25");
 
 		// Trigram search matches part of a word.
 		const hits = await db.all<{ receipt_id: string }>(
@@ -172,6 +180,79 @@ describe("readReceipt", () => {
 			kind: "failed",
 			reason: "OCR is not set up yet.",
 		});
+	});
+
+	it("guesses the date and merchant but keeps what the user set", async () => {
+		const db = testDb();
+		const body = {
+			...OCR_BODY,
+			lines: [
+				...OCR_BODY.lines,
+				{ ...OCR_BODY.lines[1], id: 2, text: "12/27/26 08:41 AM" },
+			],
+		};
+		const guessed = await addReceipt(db);
+		const { deps: d } = deps(db, () => Response.json(body));
+		await readReceipt(d, guessed.receiptId, 1);
+		expect(await receiptRow(db, guessed.receiptId)).toMatchObject({
+			receiptDate: "2026-12-27",
+			receiptDateSource: "parsed",
+			merchant: "STARBUCKS #1234",
+		});
+
+		const edited = await addReceipt(db);
+		await db
+			.update(schema.receipts)
+			.set({
+				receiptDate: "2026-12-01",
+				receiptDateSource: "user",
+				merchant: "Starbucks on Main",
+			})
+			.where(eq(schema.receipts.id, edited.receiptId));
+		await readReceipt(d, edited.receiptId, 1);
+		expect(await receiptRow(db, edited.receiptId)).toMatchObject({
+			receiptDate: "2026-12-01",
+			receiptDateSource: "user",
+			merchant: "Starbucks on Main",
+		});
+		const hits = await db.all<{ receipt_id: string }>(
+			sql`SELECT receipt_id FROM receipts_fts WHERE receipts_fts MATCH 'Main'`,
+		);
+		expect(hits.map((h) => h.receipt_id)).toContain(edited.receiptId);
+	});
+
+	it("fails instead of saving an answer it doesn't understand", async () => {
+		const db = testDb();
+		const { receiptId } = await addReceipt(db);
+		const { deps: d } = deps(db, () => Response.json({ detail: "huh" }));
+		expect(await readReceipt(d, receiptId, 1)).toEqual({
+			kind: "failed",
+			reason: "OCR sent back something unexpected.",
+		});
+		const results = await db
+			.select()
+			.from(schema.ocrResults)
+			.where(eq(schema.ocrResults.receiptId, receiptId));
+		expect(results).toHaveLength(0);
+	});
+
+	it("Try again resets a failed receipt, only for its owner", async () => {
+		const db = testDb();
+		const { userId, receiptId } = await addReceipt(db);
+		const { deps: d } = deps(db, () => new Response("x", { status: 400 }));
+		await readReceipt(d, receiptId, 1);
+
+		expect(await resetFailedReceiptIn(db, "someone-else", receiptId)).toBe(
+			false,
+		);
+		expect(await resetFailedReceiptIn(db, userId, receiptId)).toBe(true);
+		expect(await receiptRow(db, receiptId)).toMatchObject({
+			status: "queued",
+			ocrAttempts: 0,
+			ocrError: null,
+		});
+		// Only failed receipts can be reset.
+		expect(await resetFailedReceiptIn(db, userId, receiptId)).toBe(false);
 	});
 
 	it("drops messages for receipts that no longer exist", async () => {

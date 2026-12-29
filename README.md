@@ -46,7 +46,7 @@ pnpm db:migrate:local            # creates the local D1 tables
 pnpm dev                         # http://localhost:3000
 ```
 
-The email sign-in link is printed in the dev server output. Uploads go to a local R2 simulation, and the local queue consumer runs too; with `OCR_API_URL` empty, receipts show "OCR is not set up yet".
+The email sign-in link is printed in the dev server output. Uploads go to a local R2 simulation, and the local queue consumer runs too; without `OCR_API_KEY` in `.dev.vars`, paddleocr-app refuses the request and receipts show "OCR is not set up yet".
 
 Other scripts: `pnpm test` (Vitest in the Workers runtime against local D1 and R2), `pnpm typecheck`, `pnpm check` (Biome), `pnpm build`.
 

@@ -1,10 +1,11 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import type { Db } from "#/db";
 import { schema } from "#/db";
 import { newId } from "#/lib/ids";
 import {
 	MAX_PHOTO_BYTES,
 	MAX_THUMB_BYTES,
+	type ReceiptDateSource,
 	type ReceiptStatus,
 } from "#/lib/receipt-constants";
 
@@ -75,7 +76,10 @@ export type ReceiptListItem = {
 	status: ReceiptStatus;
 	ocrError: string | null;
 	receiptDate: string | null;
+	receiptDateSource: ReceiptDateSource;
 	merchant: string | null;
+	/** The newest OCR result's text, or null before OCR has finished. */
+	text: string | null;
 	hasThumb: boolean;
 	createdAt: number;
 };
@@ -92,7 +96,15 @@ export async function listReceiptsIn(
 			status: schema.receipts.status,
 			ocrError: schema.receipts.ocrError,
 			receiptDate: schema.receipts.receiptDate,
+			receiptDateSource: schema.receipts.receiptDateSource,
 			merchant: schema.receipts.merchant,
+			// Raw names: Drizzle leaves columns unqualified inside sql``, which
+			// would make "id" mean ocr_results.id in the subquery.
+			text: sql<string | null>`(
+				SELECT o.full_text FROM ocr_results o
+				WHERE o.receipt_id = "receipts"."id"
+				ORDER BY o.created_at DESC LIMIT 1
+			)`,
 			thumbKey: schema.receipts.thumbKey,
 			createdAt: schema.receipts.createdAt,
 		})
@@ -127,4 +139,32 @@ export async function findOwnedReceiptIn(
 		)
 		.limit(1);
 	return row ?? null;
+}
+
+/**
+ * Puts a failed receipt back in line for OCR, with its tries reset. Returns
+ * false if the receipt isn't the user's or isn't failed. The caller starts OCR.
+ */
+export async function resetFailedReceiptIn(
+	db: Db,
+	userId: string,
+	receiptId: string,
+) {
+	const rows = await db
+		.update(schema.receipts)
+		.set({
+			status: "queued",
+			ocrAttempts: 0,
+			ocrError: null,
+			updatedAt: new Date(),
+		})
+		.where(
+			and(
+				eq(schema.receipts.id, receiptId),
+				eq(schema.receipts.userId, userId),
+				eq(schema.receipts.status, "failed"),
+			),
+		)
+		.returning({ id: schema.receipts.id });
+	return rows.length > 0;
 }

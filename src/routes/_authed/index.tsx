@@ -3,7 +3,7 @@ import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import { authClient } from "#/lib/auth-client";
 import type { ReceiptStatus } from "#/lib/receipt-constants";
-import { listReceipts } from "#/server/receipts";
+import { listReceipts, retryReceipt } from "#/server/receipts";
 
 export const Route = createFileRoute("/_authed/")({
 	component: Home,
@@ -23,6 +23,20 @@ function Home() {
 	const input = useRef<HTMLInputElement>(null);
 	const [uploading, setUploading] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const [retrying, setRetrying] = useState<string | null>(null);
+
+	async function tryAgain(receiptId: string) {
+		setRetrying(receiptId);
+		setError(null);
+		try {
+			await retryReceipt({ data: { receiptId } });
+			await queryClient.invalidateQueries({ queryKey: ["receipts"] });
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Couldn't try again.");
+		} finally {
+			setRetrying(null);
+		}
+	}
 
 	const receipts = useQuery({
 		queryKey: ["receipts"],
@@ -95,25 +109,50 @@ function Home() {
 
 			<ul className="mt-6 divide-y">
 				{receipts.data?.map((r) => (
-					<li key={r.id} className="flex items-center gap-3 py-3">
-						<img
-							src={`/api/receipts/${r.id}/photo${r.hasThumb ? "?size=thumb" : ""}`}
-							alt=""
-							className="h-16 w-12 rounded object-cover"
-							loading="lazy"
-						/>
-						<div className="min-w-0 flex-1">
-							<p className="truncate">{r.merchant ?? "Receipt"}</p>
-							<p className="text-sm text-gray-500">
-								{r.receiptDate ?? new Date(r.createdAt).toLocaleDateString()}
-							</p>
-							{r.status === "failed" && r.ocrError && (
-								<p className="text-sm text-red-600">{r.ocrError}</p>
+					<li key={r.id} className="py-3">
+						<div className="flex items-center gap-3">
+							<img
+								src={`/api/receipts/${r.id}/photo${r.hasThumb ? "?size=thumb" : ""}`}
+								alt=""
+								className="h-16 w-12 rounded object-cover"
+								loading="lazy"
+							/>
+							<div className="min-w-0 flex-1">
+								<p className="truncate">{r.merchant ?? "Receipt"}</p>
+								<p className="text-sm text-gray-500">
+									{r.receiptDate ?? new Date(r.createdAt).toLocaleDateString()}
+									{r.receiptDateSource === "parsed" && " (read from receipt)"}
+									{!r.receiptDate && " (uploaded)"}
+								</p>
+								{r.status === "failed" && r.ocrError && (
+									<p className="text-sm text-red-600">{r.ocrError}</p>
+								)}
+							</div>
+							{r.status === "failed" ? (
+								<button
+									type="button"
+									className="rounded bg-gray-900 px-2 py-1 text-xs text-white"
+									disabled={retrying === r.id}
+									onClick={() => tryAgain(r.id)}
+								>
+									{retrying === r.id ? "Starting…" : "Try again"}
+								</button>
+							) : (
+								<span className="rounded bg-gray-100 px-2 py-1 text-xs">
+									{STATUS_LABEL[r.status]}
+								</span>
 							)}
 						</div>
-						<span className="rounded bg-gray-100 px-2 py-1 text-xs">
-							{STATUS_LABEL[r.status]}
-						</span>
+						{r.text && (
+							<details className="mt-2 text-sm">
+								<summary className="cursor-pointer text-gray-600">
+									Show text
+								</summary>
+								<pre className="mt-1 whitespace-pre-wrap break-words font-sans text-gray-800">
+									{r.text}
+								</pre>
+							</details>
+						)}
 					</li>
 				))}
 			</ul>
