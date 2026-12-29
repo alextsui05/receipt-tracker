@@ -14,7 +14,7 @@ import {
 /**
  * Largest photo kept in memory, in pixels. Safari won't draw a canvas
  * bigger than about 16.7 million pixels, and the upload is capped at
- * 4000 px a side anyway.
+ * 1200 px wide and 4000 px tall anyway.
  */
 const MAX_SOURCE_PIXELS = 16_000_000;
 export const THUMB_SIDE = 400;
@@ -112,7 +112,8 @@ function toBlob(c: HTMLCanvasElement, quality: number) {
 }
 
 /**
- * Straightens the box into an upright JPEG (long side at most 4000 px) and
+ * Straightens the box into an upright JPEG (at most 1200 px wide and 4000 px
+ * tall) and
  * a 400 px thumbnail. Only these two leave the phone.
  */
 export async function cropPhoto(src: HTMLCanvasElement, corners: Quad) {

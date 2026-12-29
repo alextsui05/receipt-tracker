@@ -5,8 +5,18 @@ export type Point = { x: number; y: number };
 /** Corners in order: top-left, top-right, bottom-right, bottom-left. */
 export type Quad = [Point, Point, Point, Point];
 
-/** Longest side of the straightened photo that gets uploaded. */
-export const MAX_OUTPUT_SIDE = 4000;
+/**
+ * Widest the straightened photo gets: for an upright receipt, its width.
+ * Capping the short side instead of the long one keeps long receipts as
+ * sharp as short ones, and still works if the box was left sideways.
+ */
+export const MAX_OUTPUT_SHORT_SIDE = 1200;
+/**
+ * Tallest the straightened photo gets. paddleocr-app shrinks any image
+ * whose long side is over its OCR_MAX_SIDE (4000 by default) before
+ * reading it, so a longer upload would only be shrunk there instead.
+ */
+export const MAX_OUTPUT_LONG_SIDE = 4000;
 
 const dist = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 
@@ -76,13 +86,23 @@ export function isConvex(q: Quad) {
 
 /**
  * Size of the straightened crop: the longer of each pair of opposite edges,
- * scaled down so the long side is at most `maxSide`.
+ * scaled down (never up) so the short side is at most `maxShort` and the
+ * long side at most `maxLong`. A very long, narrow receipt hits `maxLong`
+ * first and comes out narrower than `maxShort`.
  */
-export function outputSize(q: Quad, maxSide = MAX_OUTPUT_SIDE) {
+export function outputSize(
+	q: Quad,
+	maxShort = MAX_OUTPUT_SHORT_SIDE,
+	maxLong = MAX_OUTPUT_LONG_SIDE,
+) {
 	const [tl, tr, br, bl] = q;
 	let w = Math.max(dist(tl, tr), dist(bl, br));
 	let h = Math.max(dist(tl, bl), dist(tr, br));
-	const scale = Math.min(1, maxSide / Math.max(w, h));
+	const scale = Math.min(
+		1,
+		maxShort / Math.min(w, h),
+		maxLong / Math.max(w, h),
+	);
 	w = Math.max(1, Math.round(w * scale));
 	h = Math.max(1, Math.round(h * scale));
 	return { width: w, height: h };
