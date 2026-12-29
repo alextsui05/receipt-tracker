@@ -146,6 +146,23 @@ export async function readReceipt(
 	return retryOrFail(db, receiptId, attempt, backoff(attempt));
 }
 
+/**
+ * readReceipt for callers with no queue to retry a crash: an unexpected error
+ * marks the receipt failed instead of leaving it on "reading".
+ */
+export async function readReceiptOrFail(
+	deps: OcrDeps,
+	receiptId: string,
+	attempt: number,
+): Promise<OcrOutcome> {
+	try {
+		return await readReceipt(deps, receiptId, attempt);
+	} catch (err) {
+		console.error("OCR crashed", { receiptId, err: String(err) });
+		return fail(deps.db, receiptId, "Something went wrong reading this.");
+	}
+}
+
 function backoff(attempt: number) {
 	return RETRY_DELAYS_SECONDS[
 		Math.min(attempt - 1, RETRY_DELAYS_SECONDS.length - 1)

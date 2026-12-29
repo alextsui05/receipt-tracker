@@ -3,8 +3,17 @@ import { eq, sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import type { Db } from "#/db";
 import { schema } from "#/db";
-import { MAX_RETRIES, type OcrDeps, readReceipt } from "#/server/ocr.server";
-import { listReceiptsIn, resetFailedReceiptIn } from "#/server/receipts.server";
+import { isStuck, STUCK_AFTER_MS } from "#/lib/receipt-constants";
+import {
+	MAX_RETRIES,
+	type OcrDeps,
+	readReceipt,
+	readReceiptOrFail,
+} from "#/server/ocr.server";
+import {
+	listReceiptsIn,
+	resetReceiptForRetryIn,
+} from "#/server/receipts.server";
 import { addReceipt, testDb } from "./helpers";
 
 const OCR_BODY = {
@@ -242,17 +251,51 @@ describe("readReceipt", () => {
 		const { deps: d } = deps(db, () => new Response("x", { status: 400 }));
 		await readReceipt(d, receiptId, 1);
 
-		expect(await resetFailedReceiptIn(db, "someone-else", receiptId)).toBe(
+		expect(await resetReceiptForRetryIn(db, "someone-else", receiptId)).toBe(
 			false,
 		);
-		expect(await resetFailedReceiptIn(db, userId, receiptId)).toBe(true);
+		expect(await resetReceiptForRetryIn(db, userId, receiptId)).toBe(true);
 		expect(await receiptRow(db, receiptId)).toMatchObject({
 			status: "queued",
 			ocrAttempts: 0,
 			ocrError: null,
 		});
-		// Only failed receipts can be reset.
-		expect(await resetFailedReceiptIn(db, userId, receiptId)).toBe(false);
+		// A receipt that was just queued isn't stuck yet.
+		expect(await resetReceiptForRetryIn(db, userId, receiptId)).toBe(false);
+	});
+
+	it("Try again also resets a receipt stuck on reading", async () => {
+		const db = testDb();
+		const { userId, receiptId } = await addReceipt(db);
+		const longAgo = new Date(Date.now() - STUCK_AFTER_MS - 1000);
+		await db
+			.update(schema.receipts)
+			.set({ status: "reading", updatedAt: longAgo })
+			.where(eq(schema.receipts.id, receiptId));
+		const [listed] = await listReceiptsIn(db, userId);
+		expect(isStuck(listed)).toBe(true);
+
+		expect(await resetReceiptForRetryIn(db, userId, receiptId)).toBe(true);
+		const [after] = await listReceiptsIn(db, userId);
+		expect(after.status).toBe("queued");
+		expect(isStuck(after)).toBe(false);
+	});
+
+	it("marks the receipt failed if reading it crashes", async () => {
+		const db = testDb();
+		const { receiptId } = await addReceipt(db);
+		const { deps: d } = deps(db, () => Response.json(OCR_BODY));
+		const broken = {
+			...d,
+			bucket: {
+				get: () => Promise.reject(new Error("R2 is down")),
+			} as unknown as R2Bucket,
+		};
+		await expect(readReceipt(broken, receiptId, 1)).rejects.toThrow();
+		expect(
+			await readReceiptOrFail(broken, receiptId, Number.POSITIVE_INFINITY),
+		).toEqual({ kind: "failed", reason: "Something went wrong reading this." });
+		expect((await receiptRow(db, receiptId)).status).toBe("failed");
 	});
 
 	it("drops messages for receipts that no longer exist", async () => {

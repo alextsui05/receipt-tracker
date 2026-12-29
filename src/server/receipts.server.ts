@@ -1,4 +1,4 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, or, sql } from "drizzle-orm";
 import type { Db } from "#/db";
 import { schema } from "#/db";
 import { newId } from "#/lib/ids";
@@ -7,6 +7,7 @@ import {
 	MAX_THUMB_BYTES,
 	type ReceiptDateSource,
 	type ReceiptStatus,
+	STUCK_AFTER_MS,
 } from "#/lib/receipt-constants";
 
 const IMAGE_TYPES: Record<string, string> = {
@@ -82,6 +83,7 @@ export type ReceiptListItem = {
 	text: string | null;
 	hasThumb: boolean;
 	createdAt: number;
+	updatedAt: number;
 };
 
 /** The user's receipts, newest upload first. */
@@ -107,15 +109,17 @@ export async function listReceiptsIn(
 			)`,
 			thumbKey: schema.receipts.thumbKey,
 			createdAt: schema.receipts.createdAt,
+			updatedAt: schema.receipts.updatedAt,
 		})
 		.from(schema.receipts)
 		.where(eq(schema.receipts.userId, userId))
 		.orderBy(desc(schema.receipts.createdAt))
 		.limit(limit);
-	return rows.map(({ thumbKey, createdAt, ...r }) => ({
+	return rows.map(({ thumbKey, createdAt, updatedAt, ...r }) => ({
 		...r,
 		hasThumb: thumbKey !== null,
 		createdAt: createdAt.getTime(),
+		updatedAt: updatedAt.getTime(),
 	}));
 }
 
@@ -142,27 +146,36 @@ export async function findOwnedReceiptIn(
 }
 
 /**
- * Puts a failed receipt back in line for OCR, with its tries reset. Returns
- * false if the receipt isn't the user's or isn't failed. The caller starts OCR.
+ * Puts a failed or stuck receipt back in line for OCR, with its tries reset.
+ * Stuck means still queued or reading after STUCK_AFTER_MS. Returns false if
+ * the receipt isn't the user's or is neither. The caller starts OCR.
  */
-export async function resetFailedReceiptIn(
+export async function resetReceiptForRetryIn(
 	db: Db,
 	userId: string,
 	receiptId: string,
+	now = new Date(),
 ) {
+	const stuckBefore = new Date(now.getTime() - STUCK_AFTER_MS);
 	const rows = await db
 		.update(schema.receipts)
 		.set({
 			status: "queued",
 			ocrAttempts: 0,
 			ocrError: null,
-			updatedAt: new Date(),
+			updatedAt: now,
 		})
 		.where(
 			and(
 				eq(schema.receipts.id, receiptId),
 				eq(schema.receipts.userId, userId),
-				eq(schema.receipts.status, "failed"),
+				or(
+					eq(schema.receipts.status, "failed"),
+					and(
+						inArray(schema.receipts.status, ["queued", "reading"]),
+						lt(schema.receipts.updatedAt, stuckBefore),
+					),
+				),
 			),
 		)
 		.returning({ id: schema.receipts.id });

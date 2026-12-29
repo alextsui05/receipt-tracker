@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import { authClient } from "#/lib/auth-client";
-import type { ReceiptStatus } from "#/lib/receipt-constants";
+import { isStuck, type ReceiptStatus } from "#/lib/receipt-constants";
 import { listReceipts, retryReceipt } from "#/server/receipts";
 
 export const Route = createFileRoute("/_authed/")({
@@ -41,9 +41,12 @@ function Home() {
 	const receipts = useQuery({
 		queryKey: ["receipts"],
 		queryFn: () => listReceipts(),
-		// Poll every 3 seconds while any receipt on screen is still being read.
+		// Poll every 3 seconds while any receipt on screen is still being read,
+		// but not for ones that look stuck.
 		refetchInterval: (q) =>
-			q.state.data?.some((r) => r.status === "queued" || r.status === "reading")
+			q.state.data?.some(
+				(r) => (r.status === "queued" || r.status === "reading") && !isStuck(r),
+			)
 				? 3000
 				: false,
 	});
@@ -127,15 +130,20 @@ function Home() {
 								{r.status === "failed" && r.ocrError && (
 									<p className="text-sm text-red-600">{r.ocrError}</p>
 								)}
+								{isStuck(r) && (
+									<p className="text-sm text-red-600">
+										This is taking too long.
+									</p>
+								)}
 							</div>
-							{r.status === "failed" ? (
+							{r.status === "failed" || isStuck(r) ? (
 								<button
 									type="button"
 									className="rounded bg-gray-900 px-2 py-1 text-xs text-white"
 									disabled={retrying === r.id}
 									onClick={() => tryAgain(r.id)}
 								>
-									{retrying === r.id ? "Starting…" : "Try again"}
+									{retrying === r.id ? "Reading…" : "Try again"}
 								</button>
 							) : (
 								<span className="rounded bg-gray-100 px-2 py-1 text-xs">
