@@ -15,6 +15,13 @@
       "when": 1798530805610,
       "tag": "0001_receipts_fts",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1798576725709,
+      "tag": "0002_receipt_line_edits",
+      "breakpoints": true
     }
   ]
 }

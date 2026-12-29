@@ -2,7 +2,15 @@ import { and, desc, eq, inArray, lt, or, type SQL, sql } from "drizzle-orm";
 import type { Db } from "#/db";
 import { schema } from "#/db";
 import { receiptsFts } from "#/db/fts";
+import type { OcrLine, Point } from "#/db/schema";
 import { newId } from "#/lib/ids";
+import {
+	applyLineEdits,
+	type LineEdit,
+	lineKey,
+	linesText,
+	sameLines,
+} from "#/lib/line-edits";
 import {
 	MAX_PHOTO_BYTES,
 	MAX_THUMB_BYTES,
@@ -10,6 +18,7 @@ import {
 	type ReceiptStatus,
 	STUCK_AFTER_MS,
 } from "#/lib/receipt-constants";
+import { guessMerchant, guessReceiptDate } from "#/lib/receipt-guess";
 import {
 	ftsQuery,
 	likePattern,
@@ -87,20 +96,21 @@ export type ReceiptListItem = {
 	receiptDate: string | null;
 	receiptDateSource: ReceiptDateSource;
 	merchant: string | null;
-	/** The newest OCR result's text, or null before OCR has finished. */
+	/** Your corrected text, else the newest OCR text; null before OCR. */
 	text: string | null;
 	hasThumb: boolean;
 	createdAt: number;
 	updatedAt: number;
 };
 
-// Raw names: Drizzle leaves columns unqualified inside sql``, which would
-// make "id" mean ocr_results.id in the subquery.
-const newestText = sql<string | null>`(
+// Your corrected text, else the newest OCR text. Raw names: Drizzle leaves
+// columns unqualified inside sql``, which would make "id" mean
+// ocr_results.id in the subquery.
+const shownText = sql<string | null>`coalesce("receipts"."edited_text", (
 	SELECT o.full_text FROM ocr_results o
 	WHERE o.receipt_id = "receipts"."id"
 	ORDER BY o.created_at DESC LIMIT 1
-)`;
+))`;
 
 /**
  * The purchase date, or the upload day (UTC) when it's unknown. This must stay
@@ -115,7 +125,7 @@ const listColumns = {
 	receiptDate: schema.receipts.receiptDate,
 	receiptDateSource: schema.receipts.receiptDateSource,
 	merchant: schema.receipts.merchant,
-	text: newestText,
+	text: shownText,
 	thumbKey: schema.receipts.thumbKey,
 	createdAt: schema.receipts.createdAt,
 	updatedAt: schema.receipts.updatedAt,
@@ -283,4 +293,229 @@ export async function resetReceiptForRetryIn(
 		)
 		.returning({ id: schema.receipts.id });
 	return rows.length > 0;
+}
+
+async function newestOcrIn(db: Db, receiptId: string) {
+	const [row] = await db
+		.select({
+			width: schema.ocrResults.width,
+			height: schema.ocrResults.height,
+			lines: schema.ocrResults.lines,
+			fullText: schema.ocrResults.fullText,
+			createdAt: schema.ocrResults.createdAt,
+		})
+		.from(schema.ocrResults)
+		.where(eq(schema.ocrResults.receiptId, receiptId))
+		.orderBy(desc(schema.ocrResults.createdAt))
+		.limit(1);
+	return row ?? null;
+}
+
+export type ReceiptLine = {
+	/** Sent back with an edit so the line keeps its box on the photo. */
+	key: string;
+	text: string;
+	/** Corners on the photo, in ReceiptDetail.image pixels; empty if none. */
+	polygon: Point[];
+};
+
+export type ReceiptDetail = Omit<ReceiptListItem, "text"> & {
+	notes: string | null;
+	/** Size of the photo OCR read, which its line boxes are measured in. */
+	image: { width: number; height: number } | null;
+	/** Your corrected lines if you've edited them, else the newest OCR lines. */
+	lines: ReceiptLine[];
+	edited: boolean;
+	/** When OCR last read this receipt, or null if it never has. */
+	readAt: number | null;
+};
+
+const toReceiptLine = (l: OcrLine): ReceiptLine => ({
+	key: lineKey(l),
+	text: l.text,
+	polygon: Array.isArray(l.polygon) ? l.polygon : [],
+});
+
+/** One receipt with its lines, only if it belongs to the user. */
+export async function getReceiptIn(
+	db: Db,
+	userId: string,
+	receiptId: string,
+): Promise<ReceiptDetail | null> {
+	const [row] = await db
+		.select({
+			...listColumns,
+			notes: schema.receipts.notes,
+			editedLines: schema.receipts.editedLines,
+		})
+		.from(schema.receipts)
+		.where(
+			and(
+				eq(schema.receipts.id, receiptId),
+				eq(schema.receipts.userId, userId),
+			),
+		)
+		.limit(1);
+	if (!row) return null;
+	const { notes, editedLines, ...item } = row;
+	const ocr = await newestOcrIn(db, receiptId);
+	const { text: _shown, ...listItem } = toListItem(item);
+	return {
+		...listItem,
+		notes,
+		image: ocr ? { width: ocr.width, height: ocr.height } : null,
+		lines: (editedLines ?? ocr?.lines ?? []).map(toReceiptLine),
+		edited: editedLines !== null,
+		readAt: ocr ? ocr.createdAt.getTime() : null,
+	};
+}
+
+/**
+ * The purchase date guessed again from the shown lines, unless you set it
+ * yourself, and the store filled in only while it's empty, so an edit is
+ * never lost. The same rules as a new OCR result.
+ */
+export function guessesFromLines(
+	texts: string[],
+	receipt: {
+		merchant: string | null;
+		receiptDateSource: ReceiptDateSource;
+		createdAt: Date;
+	},
+) {
+	const merchant = receipt.merchant ?? guessMerchant(texts);
+	if (receipt.receiptDateSource === "user") return { merchant };
+	const receiptDate = guessReceiptDate(texts, receipt.createdAt);
+	return {
+		merchant,
+		receiptDate,
+		receiptDateSource: receiptDate ? ("parsed" as const) : ("none" as const),
+	};
+}
+
+/**
+ * Rewrites a receipt's search row from its store, notes and shown text (your
+ * corrected text, else the newest OCR text). Returns the statements so
+ * callers can run them in their own batch.
+ */
+function searchRowStatements(
+	db: Db,
+	receiptId: string,
+	row: { merchant: string | null; notes: string | null; text: string },
+) {
+	return [
+		db.delete(receiptsFts).where(eq(receiptsFts.receiptId, receiptId)),
+		db.insert(receiptsFts).values({
+			receiptId,
+			fullText: row.text,
+			merchant: row.merchant ?? "",
+			notes: row.notes ?? "",
+		}),
+	] as const;
+}
+
+/**
+ * Saves your corrections to a receipt's lines. `edits` is the whole list as
+ * the page shows it after editing (see applyLineEdits). Lines that come out
+ * the same as the newest OCR result clear your edits instead. Returns false
+ * if the receipt isn't the user's.
+ */
+export async function saveReceiptLinesIn(
+	db: Db,
+	userId: string,
+	receiptId: string,
+	edits: LineEdit[],
+	now = new Date(),
+) {
+	const [receipt] = await db
+		.select({
+			merchant: schema.receipts.merchant,
+			notes: schema.receipts.notes,
+			editedLines: schema.receipts.editedLines,
+			receiptDateSource: schema.receipts.receiptDateSource,
+			createdAt: schema.receipts.createdAt,
+		})
+		.from(schema.receipts)
+		.where(
+			and(
+				eq(schema.receipts.id, receiptId),
+				eq(schema.receipts.userId, userId),
+			),
+		)
+		.limit(1);
+	if (!receipt) return false;
+
+	const ocr = await newestOcrIn(db, receiptId);
+	const base = receipt.editedLines ?? ocr?.lines ?? [];
+	const lines = applyLineEdits(base, edits);
+	const backToOcr = ocr !== null && sameLines(lines, ocr.lines);
+	const editedLines = backToOcr ? null : lines;
+	const editedText = editedLines ? linesText(editedLines) : null;
+	const guesses = guessesFromLines(
+		lines.map((l) => l.text),
+		receipt,
+	);
+
+	await db.batch([
+		db
+			.update(schema.receipts)
+			.set({ editedLines, editedText, ...guesses, updatedAt: now })
+			.where(eq(schema.receipts.id, receiptId)),
+		...searchRowStatements(db, receiptId, {
+			notes: receipt.notes,
+			merchant: guesses.merchant,
+			text: editedText ?? ocr?.fullText ?? "",
+		}),
+	]);
+	return true;
+}
+
+/**
+ * Drops your corrections, so the newest OCR lines show and are searched
+ * again. Returns false if the receipt isn't the user's.
+ */
+export async function discardLineEditsIn(
+	db: Db,
+	userId: string,
+	receiptId: string,
+	now = new Date(),
+) {
+	const [receipt] = await db
+		.select({
+			merchant: schema.receipts.merchant,
+			notes: schema.receipts.notes,
+			receiptDateSource: schema.receipts.receiptDateSource,
+			createdAt: schema.receipts.createdAt,
+		})
+		.from(schema.receipts)
+		.where(
+			and(
+				eq(schema.receipts.id, receiptId),
+				eq(schema.receipts.userId, userId),
+			),
+		)
+		.limit(1);
+	if (!receipt) return false;
+	const ocr = await newestOcrIn(db, receiptId);
+	const guesses = guessesFromLines(
+		(ocr?.lines ?? []).map((l) => l.text),
+		receipt,
+	);
+	await db.batch([
+		db
+			.update(schema.receipts)
+			.set({
+				editedLines: null,
+				editedText: null,
+				...guesses,
+				updatedAt: now,
+			})
+			.where(eq(schema.receipts.id, receiptId)),
+		...searchRowStatements(db, receiptId, {
+			notes: receipt.notes,
+			merchant: guesses.merchant,
+			text: ocr?.fullText ?? "",
+		}),
+	]);
+	return true;
 }

@@ -44,6 +44,11 @@ export const receipts = sqliteTable(
 			.default("none"),
 		merchant: text("merchant"),
 		notes: text("notes"),
+		// Your corrected OCR lines. While set, they're shown and searched in
+		// place of the newest OCR result, and reading again keeps them.
+		editedLines: text("edited_lines", { mode: "json" }).$type<OcrLine[]>(),
+		// editedLines' texts joined with newlines.
+		editedText: text("edited_text"),
 		createdAt: ts("created_at").notNull(),
 		updatedAt: ts("updated_at").notNull(),
 	},

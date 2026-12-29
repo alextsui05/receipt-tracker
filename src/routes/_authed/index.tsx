@@ -3,7 +3,7 @@ import {
 	useQuery,
 	useQueryClient,
 } from "@tanstack/react-query";
-import { createFileRoute, useRouter } from "@tanstack/react-router";
+import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { type CropResult, CropScreen } from "#/components/CropScreen";
 import { authClient } from "#/lib/auth-client";
@@ -247,29 +247,36 @@ function Home() {
 				{receipts.data?.map((r) => (
 					<li key={r.id} className="py-3">
 						<div className="flex items-center gap-3">
-							<img
-								src={`/api/receipts/${r.id}/photo${r.hasThumb ? "?size=thumb" : ""}`}
-								alt=""
-								className="h-16 w-12 rounded object-cover"
-								loading="lazy"
-							/>
-							<div className="min-w-0 flex-1">
-								<p className="truncate">{r.merchant ?? "Receipt"}</p>
-								<p className="text-sm text-gray-500">
-									{r.receiptDate ?? new Date(r.createdAt).toLocaleDateString()}
-									{r.receiptDateSource === "parsed" && " (read from receipt)"}
-									{!r.receiptDate && " (uploaded)"}
-								</p>
-								{r.match && <MatchLine parts={r.match} />}
-								{r.status === "failed" && r.ocrError && (
-									<p className="text-sm text-red-600">{r.ocrError}</p>
-								)}
-								{isStuck(r) && (
-									<p className="text-sm text-red-600">
-										This is taking too long.
+							<Link
+								to="/receipts/$receiptId"
+								params={{ receiptId: r.id }}
+								className="flex min-w-0 flex-1 items-center gap-3"
+							>
+								<img
+									src={`/api/receipts/${r.id}/photo${r.hasThumb ? "?size=thumb" : ""}`}
+									alt=""
+									className="h-16 w-12 shrink-0 rounded object-cover"
+									loading="lazy"
+								/>
+								<div className="min-w-0 flex-1">
+									<p className="truncate">{r.merchant ?? "Receipt"}</p>
+									<p className="text-sm text-gray-500">
+										{r.receiptDate ??
+											new Date(r.createdAt).toLocaleDateString()}
+										{r.receiptDateSource === "parsed" && " (read from receipt)"}
+										{!r.receiptDate && " (uploaded)"}
 									</p>
-								)}
-							</div>
+									{r.match && <MatchLine parts={r.match} />}
+									{r.status === "failed" && r.ocrError && (
+										<p className="text-sm text-red-600">{r.ocrError}</p>
+									)}
+									{isStuck(r) && (
+										<p className="text-sm text-red-600">
+											This is taking too long.
+										</p>
+									)}
+								</div>
+							</Link>
 							{r.status === "failed" || isStuck(r) ? (
 								<button
 									type="button"
