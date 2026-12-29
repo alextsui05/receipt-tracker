@@ -5,6 +5,7 @@ import { startOcr } from "#/server/ocr-dispatch.server";
 import {
 	listReceiptsIn,
 	resetReceiptForRetryIn,
+	searchReceiptsIn,
 } from "#/server/receipts.server";
 import { requireUserId } from "#/server/session.server";
 
@@ -24,3 +25,21 @@ export const retryReceipt = createServerFn({ method: "POST" })
 		await startOcr(data.receiptId);
 		return { ok: true };
 	});
+
+const day = z
+	.string()
+	.regex(/^\d{4}-\d{2}-\d{2}$/)
+	.optional();
+
+/** Search by keywords and a date range; see searchReceiptsIn. */
+export const searchReceipts = createServerFn({ method: "GET" })
+	.validator(
+		z.object({
+			q: z.string().max(200).optional(),
+			from: day,
+			to: day,
+		}),
+	)
+	.handler(async ({ data }) =>
+		searchReceiptsIn(getDb(), await requireUserId(), data),
+	);
