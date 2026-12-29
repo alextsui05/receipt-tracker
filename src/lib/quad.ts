@@ -116,6 +116,94 @@ export function clampQuad(q: Quad, width: number, height: number): Quad {
 	})) as Quad;
 }
 
+/**
+ * Below this sine of the angle between a side and its neighbour, the
+ * neighbour is treated as running along the side, and the corner moves
+ * straight out instead of sliding along it (which would shoot it off).
+ */
+const MIN_SLIDE_SINE = 0.2;
+
+/**
+ * Moves side `side` (from corner `side` to the next corner) by the part of
+ * `offset` that points across it, keeping the side's angle. Each of its two
+ * corners slides along its other side, the way the edge of a page moves when
+ * you push it, so the neighbouring sides keep their angles too. The move is
+ * cut short where a corner would leave the photo or the box would fold over.
+ */
+export function dragSide(
+	q: Quad,
+	side: number,
+	offset: Point,
+	width: number,
+	height: number,
+): Quad {
+	const ia = side % 4;
+	const ib = (side + 1) % 4;
+	const a = q[ia];
+	const b = q[ib];
+	const len = dist(a, b);
+	if (len < 1e-9) return q;
+	const d = { x: (b.x - a.x) / len, y: (b.y - a.y) / len };
+	const n = { x: -d.y, y: d.x };
+	const full = offset.x * n.x + offset.y * n.y;
+
+	/** Where corner `p` goes when the side moves `s` across, sliding toward or away from `from`. */
+	const slide = (p: Point, from: Point, s: number): Point => {
+		const along = { x: p.x - from.x, y: p.y - from.y };
+		const l = Math.hypot(along.x, along.y);
+		if (l > 1e-9) {
+			// How far `along` reaches across the side, per unit length.
+			const across = (along.x * n.x + along.y * n.y) / l;
+			if (Math.abs(across) >= MIN_SLIDE_SINE) {
+				const k = s / across;
+				return { x: p.x + (along.x / l) * k, y: p.y + (along.y / l) * k };
+			}
+		}
+		return { x: p.x + n.x * s, y: p.y + n.y * s };
+	};
+
+	const moved = (s: number): Quad => {
+		const next = [...q] as Quad;
+		next[ia] = slide(a, q[(side + 3) % 4], s);
+		next[ib] = slide(b, q[(side + 2) % 4], s);
+		return next;
+	};
+	const inside = (p: Point) =>
+		p.x >= 0 && p.x <= width && p.y >= 0 && p.y <= height;
+	const turn = Math.sign(polygonArea(q));
+	// Convex and still turning the same way, so the side hasn't been pushed
+	// through the one across from it.
+	const ok = (r: Quad) =>
+		isConvex(r) && Math.sign(polygonArea(r)) === turn && r.every(inside);
+
+	const result = moved(full);
+	if (ok(result)) return result;
+	// A box that was already folded or outside can't be kept valid, so just
+	// keep its corners in the photo.
+	if (!ok(q)) return clampQuad(result, width, height);
+	// Go as far as the move can while the box stays valid.
+	let lo = 0;
+	let hi = full;
+	for (let i = 0; i < 30; i++) {
+		const mid = (lo + hi) / 2;
+		if (ok(moved(mid))) lo = mid;
+		else hi = mid;
+	}
+	return moved(lo);
+}
+
+/** Distance from `p` to the segment from `a` to `b`. */
+export function distanceToSegment(p: Point, a: Point, b: Point) {
+	const dx = b.x - a.x;
+	const dy = b.y - a.y;
+	const l2 = dx * dx + dy * dy;
+	const t =
+		l2 === 0
+			? 0
+			: Math.min(1, Math.max(0, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2));
+	return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+
 export function scaleQuad(q: Quad, s: number): Quad {
 	return q.map((p) => ({ x: p.x * s, y: p.y * s })) as Quad;
 }

@@ -8,6 +8,8 @@ import {
 } from "#/lib/capture";
 import {
 	clampQuad,
+	distanceToSegment,
+	dragSide,
 	fullQuad,
 	isConvex,
 	orderCorners,
@@ -20,8 +22,31 @@ import {
 const DISPLAY_SIDE = 1400;
 /** How close, in screen pixels, a touch has to be to grab a corner. */
 const GRAB_RADIUS = 44;
+/** How close, in screen pixels, a touch has to be to a side to grab it. */
+const SIDE_GRAB = 32;
+/** Length, in screen pixels, of the bar drawn in the middle of each side. */
+const SIDE_HANDLE = 30;
 const LOUPE_SIZE = 128;
 const LOUPE_ZOOM = 3;
+
+/** What a finger is holding: a corner (0-3) or a side (from corner i to i+1). */
+type Held = { kind: "corner" | "side"; index: number };
+
+type Grab =
+	| { kind: "corner"; index: number; offset: Point }
+	| { kind: "side"; index: number; start: Point; startQuad: Quad };
+
+const midpoint = (a: Point, b: Point): Point => ({
+	x: (a.x + b.x) / 2,
+	y: (a.y + b.y) / 2,
+});
+
+/** The point the magnifier shows: the corner held, or the middle of the side. */
+function heldPoint(q: Quad, h: Held): Point {
+	return h.kind === "corner"
+		? q[h.index]
+		: midpoint(q[h.index], q[(h.index + 1) % 4]);
+}
 
 type Loaded = {
 	/** The photo, upright, at full size. Corners are in its pixels. */
@@ -51,10 +76,10 @@ export function CropScreen({
 	const [quad, setQuad] = useState<Quad | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState<"rotating" | "saving" | null>(null);
-	const [dragging, setDragging] = useState<number | null>(null);
+	const [dragging, setDragging] = useState<Held | null>(null);
 	const svg = useRef<SVGSVGElement>(null);
 	const loupe = useRef<HTMLCanvasElement>(null);
-	const grab = useRef<{ corner: number; offset: Point } | null>(null);
+	const grab = useRef<Grab | null>(null);
 	const stage = useRef<HTMLDivElement>(null);
 	/** Room for the photo on screen, measured so the photo fits it exactly. */
 	const [room, setRoom] = useState({ width: 0, height: 0 });
@@ -168,37 +193,76 @@ export function CropScreen({
 	function onPointerDown(e: React.PointerEvent<SVGSVGElement>) {
 		if (!quad || busy) return;
 		const p = toPhoto(e);
-		const reach = GRAB_RADIUS * unitsPerPixel();
-		let best = -1;
-		let bestD = reach;
+		const u = unitsPerPixel();
+		// Corners win over sides, so a touch near a corner always takes it.
+		let corner = -1;
+		let cornerD = GRAB_RADIUS * u;
 		quad.forEach((c, i) => {
 			const d = Math.hypot(c.x - p.x, c.y - p.y);
-			if (d <= bestD) {
-				best = i;
-				bestD = d;
+			if (d <= cornerD) {
+				corner = i;
+				cornerD = d;
 			}
 		});
-		if (best === -1) return;
+		if (corner !== -1) {
+			e.currentTarget.setPointerCapture(e.pointerId);
+			// Keep the corner where it was relative to the finger, so it doesn't
+			// jump under the fingertip.
+			grab.current = {
+				kind: "corner",
+				index: corner,
+				offset: { x: quad[corner].x - p.x, y: quad[corner].y - p.y },
+			};
+			const held: Held = { kind: "corner", index: corner };
+			setDragging(held);
+			requestAnimationFrame(() => drawLoupe(heldPoint(quad, held)));
+			return;
+		}
+		// Otherwise take the nearest side: anywhere along it, or near the bar
+		// in its middle.
+		let side = -1;
+		let sideD = Number.POSITIVE_INFINITY;
+		for (let i = 0; i < 4; i++) {
+			const a = quad[i];
+			const b = quad[(i + 1) % 4];
+			const d = distanceToSegment(p, a, b);
+			const m = midpoint(a, b);
+			const nearBar = Math.hypot(m.x - p.x, m.y - p.y) <= GRAB_RADIUS * u;
+			if ((d <= SIDE_GRAB * u || nearBar) && d < sideD) {
+				side = i;
+				sideD = d;
+			}
+		}
+		if (side === -1) return;
 		e.currentTarget.setPointerCapture(e.pointerId);
-		// Keep the corner where it was relative to the finger, so it doesn't
-		// jump under the fingertip.
-		grab.current = {
-			corner: best,
-			offset: { x: quad[best].x - p.x, y: quad[best].y - p.y },
-		};
-		setDragging(best);
-		requestAnimationFrame(() => drawLoupe(quad[best]));
+		grab.current = { kind: "side", index: side, start: p, startQuad: quad };
+		const held: Held = { kind: "side", index: side };
+		setDragging(held);
+		requestAnimationFrame(() => drawLoupe(heldPoint(quad, held)));
 	}
 
 	function onPointerMove(e: React.PointerEvent<SVGSVGElement>) {
 		const g = grab.current;
 		if (!g || !quad) return;
 		const p = toPhoto(e);
-		const next = [...quad] as Quad;
-		next[g.corner] = { x: p.x + g.offset.x, y: p.y + g.offset.y };
-		const clamped = clampQuad(next, width, height);
-		setQuad(clamped);
-		drawLoupe(clamped[g.corner]);
+		let next: Quad;
+		if (g.kind === "corner") {
+			next = [...quad] as Quad;
+			next[g.index] = { x: p.x + g.offset.x, y: p.y + g.offset.y };
+			next = clampQuad(next, width, height);
+		} else {
+			// Measure from where the drag began, so small steps don't add up
+			// to drift.
+			next = dragSide(
+				g.startQuad,
+				g.index,
+				{ x: p.x - g.start.x, y: p.y - g.start.y },
+				width,
+				height,
+			);
+		}
+		setQuad(next);
+		drawLoupe(heldPoint(next, g));
 	}
 
 	function onPointerUp() {
@@ -250,13 +314,15 @@ export function CropScreen({
 	const points = quad?.map((p) => `${p.x},${p.y}`).join(" ");
 	// Put the magnifier in the corner of the screen away from the finger.
 	const loupeLeft =
-		dragging === null ? true : quad ? quad[dragging].x > width / 2 : true;
+		dragging === null || !quad ? true : heldPoint(quad, dragging).x > width / 2;
+	const isHeld = (kind: Held["kind"], i: number) =>
+		dragging?.kind === kind && dragging.index === i;
 
 	return (
 		<div className="fixed inset-0 z-50 flex flex-col bg-black text-white">
 			<header className="flex items-center justify-between px-4 py-3">
 				<p className="text-sm">
-					Fit the corners to the receipt
+					Fit the box to the receipt
 					{position && <span className="ml-2 text-gray-400">{position}</span>}
 				</p>
 				<button
@@ -292,7 +358,7 @@ export function CropScreen({
 							onPointerUp={onPointerUp}
 							onPointerCancel={onPointerUp}
 							role="application"
-							aria-label="Drag the four corners onto the receipt's corners"
+							aria-label="Drag the corners or sides of the box onto the receipt's edges"
 						>
 							<defs>
 								<mask id="crop-outside">
@@ -313,14 +379,43 @@ export function CropScreen({
 								stroke={convex ? "#22d3ee" : "#f87171"}
 								strokeWidth={2 * u}
 							/>
+							{quad.map((a, i) => {
+								const b = quad[(i + 1) % 4];
+								// Leave the bar off sides too short on screen to hold it
+								// clear of the corners.
+								if (Math.hypot(b.x - a.x, b.y - a.y) < 3 * GRAB_RADIUS * u)
+									return null;
+								const m = midpoint(a, b);
+								const angle =
+									(Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI;
+								const held = isHeld("side", i);
+								const length = (held ? SIDE_HANDLE + 8 : SIDE_HANDLE) * u;
+								const thick = (held ? 12 : 9) * u;
+								return (
+									<rect
+										// biome-ignore lint/suspicious/noArrayIndexKey: sides are fixed slots
+										key={`side-${i}`}
+										x={m.x - length / 2}
+										y={m.y - thick / 2}
+										width={length}
+										height={thick}
+										rx={thick / 2}
+										transform={`rotate(${angle} ${m.x} ${m.y})`}
+										fill={held ? "#22d3ee" : "white"}
+										fillOpacity={0.9}
+										stroke="#0e7490"
+										strokeWidth={2 * u}
+									/>
+								);
+							})}
 							{quad.map((p, i) => (
 								<circle
 									// biome-ignore lint/suspicious/noArrayIndexKey: corners are fixed slots
 									key={i}
 									cx={p.x}
 									cy={p.y}
-									r={(dragging === i ? 14 : 11) * u}
-									fill={dragging === i ? "#22d3ee" : "white"}
+									r={(isHeld("corner", i) ? 14 : 11) * u}
+									fill={isHeld("corner", i) ? "#22d3ee" : "white"}
 									fillOpacity={0.9}
 									stroke="#0e7490"
 									strokeWidth={2 * u}
@@ -346,9 +441,9 @@ export function CropScreen({
 						The corners cross. Drag them back into a box.
 					</span>
 				) : loaded && !loaded.found ? (
-					"I couldn't find the receipt's edges, so drag the corners onto it."
+					"I couldn't find the receipt's edges, so drag the box onto it."
 				) : (
-					"Drag a corner to move it."
+					"Drag a corner or a side to move it."
 				)}
 			</div>
 
