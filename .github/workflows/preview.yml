@@ -61,7 +61,8 @@ jobs:
             } else {
               await github.rest.issues.createComment({ owner, repo, issue_number, body });
             }
-      - run: echo "Preview: $PREVIEW_URL" >> "$GITHUB_STEP_SUMMARY"
+      - name: Summary
+        run: echo "Preview at $PREVIEW_URL" >> "$GITHUB_STEP_SUMMARY"
 
   cleanup:
     if: github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
