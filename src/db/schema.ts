@@ -3,14 +3,17 @@
 import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import {
 	RECEIPT_DATE_SOURCES,
+	RECEIPT_MERCHANT_SOURCES,
 	RECEIPT_STATUSES,
 } from "../lib/receipt-constants";
 import { user } from "./auth-schema";
 
 export {
 	RECEIPT_DATE_SOURCES,
+	RECEIPT_MERCHANT_SOURCES,
 	RECEIPT_STATUSES,
 	type ReceiptDateSource,
+	type ReceiptMerchantSource,
 	type ReceiptStatus,
 } from "../lib/receipt-constants";
 export * from "./auth-schema";
@@ -42,7 +45,14 @@ export const receipts = sqliteTable(
 		})
 			.notNull()
 			.default("none"),
+		// Store name. A name you set ("user") is kept through OCR retries and
+		// line edits; a guessed one is guessed again from the shown lines.
 		merchant: text("merchant"),
+		merchantSource: text("merchant_source", {
+			enum: RECEIPT_MERCHANT_SOURCES,
+		})
+			.notNull()
+			.default("none"),
 		notes: text("notes"),
 		// Your corrected OCR lines. While set, they're shown and searched in
 		// place of the newest OCR result, and reading again keeps them.

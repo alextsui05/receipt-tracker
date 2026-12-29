@@ -3,13 +3,14 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import type { Point } from "#/db/schema";
 import { MAX_LINE_LENGTH, MAX_LINES } from "#/lib/line-edits";
-import { isStuck } from "#/lib/receipt-constants";
+import { isStuck, MAX_MERCHANT_LENGTH } from "#/lib/receipt-constants";
 import {
 	deleteReceipt,
 	discardLineEdits,
 	getReceipt,
 	retryReceipt,
 	saveReceiptLines,
+	saveReceiptMerchant,
 } from "#/server/receipts";
 import type { ReceiptDetail } from "#/server/receipts.server";
 
@@ -69,6 +70,8 @@ function ReceiptPage() {
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [deleting, setDeleting] = useState(false);
+	const [storeDraft, setStoreDraft] = useState<string | null>(null);
+	const [storeError, setStoreError] = useState<string | null>(null);
 
 	if (!r) return null;
 	const photo = `/api/receipts/${r.id}/photo`;
@@ -113,6 +116,24 @@ function ReceiptPage() {
 		if (ok) {
 			setDraft(null);
 			setActive(null);
+		}
+	}
+
+	async function saveStore(merchant: string | null) {
+		setBusy(true);
+		setStoreError(null);
+		try {
+			await saveReceiptMerchant({ data: { receiptId, merchant } });
+			await refresh();
+			setStoreDraft(null);
+		} catch (err) {
+			setStoreError(
+				err instanceof Error && err.message
+					? err.message
+					: "Couldn't save the store name.",
+			);
+		} finally {
+			setBusy(false);
 		}
 	}
 
@@ -169,7 +190,88 @@ function ReceiptPage() {
 	return (
 		<main className="mx-auto max-w-xl p-4">
 			<BackLink />
-			<h1 className="mt-3 text-2xl font-semibold">{r.merchant ?? "Receipt"}</h1>
+			{storeDraft !== null ? (
+				<form
+					className="mt-3"
+					onSubmit={(e) => {
+						e.preventDefault();
+						saveStore(storeDraft);
+					}}
+				>
+					<label className="block text-sm text-gray-600" htmlFor="store-name">
+						Store name
+					</label>
+					<div className="mt-1 flex gap-2">
+						<input
+							id="store-name"
+							type="text"
+							className="min-w-0 flex-1 rounded border px-2 py-1 text-lg"
+							value={storeDraft}
+							maxLength={MAX_MERCHANT_LENGTH}
+							placeholder="Leave empty to use the guess"
+							// biome-ignore lint/a11y/noAutofocus: opened by a press of Edit
+							autoFocus
+							onChange={(e) => setStoreDraft(e.target.value)}
+						/>
+						<button
+							type="submit"
+							className="rounded bg-black px-3 py-1 text-sm text-white"
+							disabled={busy}
+						>
+							{busy ? "Saving…" : "Save"}
+						</button>
+						<button
+							type="button"
+							className="rounded border px-3 py-1 text-sm"
+							disabled={busy}
+							onClick={() => {
+								setStoreDraft(null);
+								setStoreError(null);
+							}}
+						>
+							Cancel
+						</button>
+					</div>
+					{storeError && (
+						<p className="mt-1 text-sm text-red-600">{storeError}</p>
+					)}
+				</form>
+			) : (
+				<div className="mt-3">
+					<div className="flex items-baseline gap-3">
+						<h1 className="min-w-0 flex-1 text-2xl font-semibold break-words">
+							{r.merchant ?? "Receipt"}
+						</h1>
+						<button
+							type="button"
+							className="text-sm text-gray-600 underline"
+							disabled={busy}
+							onClick={() => {
+								setStoreError(null);
+								setStoreDraft(r.merchant ?? "");
+							}}
+						>
+							{r.merchant ? "Edit store" : "Add store"}
+						</button>
+					</div>
+					{r.merchantSource === "user" && (
+						<p className="text-sm text-gray-500">
+							Store name set by you.{" "}
+							<button
+								type="button"
+								className="underline"
+								disabled={busy}
+								onClick={() => saveStore(null)}
+							>
+								Use the guess
+							</button>
+						</p>
+					)}
+					{storeError && (
+						<p className="mt-1 text-sm text-red-600">{storeError}</p>
+					)}
+				</div>
+			)}
 			<p className="text-sm text-gray-500">
 				{r.receiptDate ?? new Date(r.createdAt).toLocaleDateString()}
 				{r.receiptDateSource === "parsed" && " (read from receipt)"}

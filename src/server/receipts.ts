@@ -3,6 +3,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { getDb } from "#/db";
 import { MAX_LINE_LENGTH, MAX_LINES } from "#/lib/line-edits";
+import { MAX_MERCHANT_LENGTH } from "#/lib/receipt-constants";
 import { startOcr } from "#/server/ocr-dispatch.server";
 import { photoBucket } from "#/server/photos.server";
 import {
@@ -13,6 +14,7 @@ import {
 	resetReceiptForRetryIn,
 	saveReceiptLinesIn,
 	searchReceiptsIn,
+	setReceiptMerchantIn,
 } from "#/server/receipts.server";
 import { requireUserId } from "#/server/session.server";
 
@@ -86,6 +88,24 @@ export const saveReceiptLines = createServerFn({ method: "POST" })
 			await requireUserId(),
 			data.receiptId,
 			data.lines,
+		);
+		if (!ok) throw notFound();
+		return { ok: true };
+	});
+
+/** Sets the store name; an empty one goes back to the guess. */
+export const saveReceiptMerchant = createServerFn({ method: "POST" })
+	.validator(
+		receiptId.extend({
+			merchant: z.string().max(MAX_MERCHANT_LENGTH).nullable(),
+		}),
+	)
+	.handler(async ({ data }) => {
+		const ok = await setReceiptMerchantIn(
+			getDb(),
+			await requireUserId(),
+			data.receiptId,
+			data.merchant,
 		);
 		if (!ok) throw notFound();
 		return { ok: true };

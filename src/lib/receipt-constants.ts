@@ -10,6 +10,13 @@ export type ReceiptStatus = (typeof RECEIPT_STATUSES)[number];
 export const RECEIPT_DATE_SOURCES = ["parsed", "user", "none"] as const;
 export type ReceiptDateSource = (typeof RECEIPT_DATE_SOURCES)[number];
 
+/** Where merchant came from: guessed from OCR text, set by you, or unknown. */
+export const RECEIPT_MERCHANT_SOURCES = ["parsed", "user", "none"] as const;
+export type ReceiptMerchantSource = (typeof RECEIPT_MERCHANT_SOURCES)[number];
+
+/** Longest store name you can type. */
+export const MAX_MERCHANT_LENGTH = 100;
+
 /** Largest photo the upload accepts. Cropped phone photos are 1 to 4 MB. */
 export const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
 export const MAX_THUMB_BYTES = 1024 * 1024;
