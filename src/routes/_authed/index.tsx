@@ -1,0 +1,125 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { createFileRoute, useRouter } from "@tanstack/react-router";
+import { useRef, useState } from "react";
+import { authClient } from "#/lib/auth-client";
+import type { ReceiptStatus } from "#/lib/receipt-constants";
+import { listReceipts } from "#/server/receipts";
+
+export const Route = createFileRoute("/_authed/")({
+	component: Home,
+});
+
+const STATUS_LABEL: Record<ReceiptStatus, string> = {
+	queued: "Reading…",
+	reading: "Reading…",
+	done: "Read",
+	failed: "Failed",
+};
+
+function Home() {
+	const { session } = Route.useRouteContext();
+	const router = useRouter();
+	const queryClient = useQueryClient();
+	const input = useRef<HTMLInputElement>(null);
+	const [uploading, setUploading] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+
+	const receipts = useQuery({
+		queryKey: ["receipts"],
+		queryFn: () => listReceipts(),
+		// Poll every 3 seconds while any receipt on screen is still being read.
+		refetchInterval: (q) =>
+			q.state.data?.some((r) => r.status === "queued" || r.status === "reading")
+				? 3000
+				: false,
+	});
+
+	async function upload(files: FileList | null) {
+		if (!files?.length) return;
+		setUploading(true);
+		setError(null);
+		try {
+			// Cropping and straightening are the next step in the spec; for now
+			// the photo uploads as taken.
+			for (const file of Array.from(files)) {
+				const body = new FormData();
+				body.append("photo", file);
+				const res = await fetch("/api/receipts", { method: "POST", body });
+				if (!res.ok) {
+					const { error } = (await res.json().catch(() => ({}))) as {
+						error?: string;
+					};
+					throw new Error(error ?? "Upload failed.");
+				}
+			}
+			await queryClient.invalidateQueries({ queryKey: ["receipts"] });
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Upload failed.");
+		} finally {
+			setUploading(false);
+			if (input.current) input.current.value = "";
+		}
+	}
+
+	return (
+		<main className="mx-auto max-w-xl p-4">
+			<header className="flex items-center justify-between">
+				<h1 className="text-2xl font-semibold">Receipts</h1>
+				<button
+					type="button"
+					className="text-sm text-gray-600 underline"
+					onClick={async () => {
+						await authClient.signOut();
+						await router.invalidate();
+					}}
+				>
+					Sign out
+				</button>
+			</header>
+			<p className="mt-1 text-sm text-gray-500">{session.user.email}</p>
+
+			<label className="mt-6 block w-full cursor-pointer rounded bg-black px-3 py-3 text-center text-white">
+				{uploading ? "Uploading…" : "Add receipt"}
+				<input
+					ref={input}
+					type="file"
+					accept="image/jpeg,image/png,image/webp"
+					capture="environment"
+					multiple
+					className="hidden"
+					disabled={uploading}
+					onChange={(e) => upload(e.target.files)}
+				/>
+			</label>
+			{error && <p className="mt-2 text-sm text-red-600">{error}</p>}
+
+			<ul className="mt-6 divide-y">
+				{receipts.data?.map((r) => (
+					<li key={r.id} className="flex items-center gap-3 py-3">
+						<img
+							src={`/api/receipts/${r.id}/photo${r.hasThumb ? "?size=thumb" : ""}`}
+							alt=""
+							className="h-16 w-12 rounded object-cover"
+							loading="lazy"
+						/>
+						<div className="min-w-0 flex-1">
+							<p className="truncate">{r.merchant ?? "Receipt"}</p>
+							<p className="text-sm text-gray-500">
+								{r.receiptDate ?? new Date(r.createdAt).toLocaleDateString()}
+							</p>
+							{r.status === "failed" && r.ocrError && (
+								<p className="text-sm text-red-600">{r.ocrError}</p>
+							)}
+						</div>
+						<span className="rounded bg-gray-100 px-2 py-1 text-xs">
+							{STATUS_LABEL[r.status]}
+						</span>
+					</li>
+				))}
+			</ul>
+			{receipts.data?.length === 0 && (
+				<p className="mt-6 text-gray-500">No receipts yet.</p>
+			)}
+		</main>
+	);
+}

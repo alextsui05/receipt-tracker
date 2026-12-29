@@ -1,0 +1,118 @@
+name: Cloudflare token check
+
+# Read-only checks of what the CLOUDFLARE_API_TOKEN secret can reach. Run it
+# from the Actions tab after changing the token. Every call is a GET; nothing
+# in the Cloudflare account changes. Results show as annotations with HTTP
+# status codes only, because this repo's logs are public.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      BUCKET: receipt-tracker
+    steps:
+      - name: Check
+        shell: bash
+        run: |
+          set -u
+          api=https://api.cloudflare.com/client/v4
+          note() { echo "::notice title=$1::$2"; }
+          call() { # name path
+            local out code ok errs
+            out=$(curl -sS -o /tmp/body.json -w '%{http_code}' -H "Authorization: Bearer $CF_TOKEN" "$api$2" || echo 000)
+            code=$out
+            ok=$(jq -r '.success // "n/a"' /tmp/body.json 2>/dev/null || echo n/a)
+            errs=$(jq -c '[.errors[]? | {code, message}]' /tmp/body.json 2>/dev/null || echo '[]')
+            note "$1" "http=$code success=$ok errors=$errs"
+          }
+          if [ -z "$CF_TOKEN" ]; then note "token secret" "missing"; exit 0; fi
+          note "token secret" "present"
+          if [ -z "$CF_ACCOUNT" ]; then
+            note "account id secret" "missing; trying to discover the account from the token"
+            curl -sS -H "Authorization: Bearer $CF_TOKEN" "$api/accounts" -o /tmp/acc.json || true
+            CF_ACCOUNT=$(jq -r '.result[0].id // empty' /tmp/acc.json 2>/dev/null || true)
+            n=$(jq -r '.result | length' /tmp/acc.json 2>/dev/null || echo 0)
+            if [ -n "$CF_ACCOUNT" ]; then echo "::add-mask::$CF_ACCOUNT"; fi
+            note "accounts visible to token" "count=$n"
+          else
+            note "account id secret" "present"
+          fi
+          call "user token verify" "/user/tokens/verify"
+          if [ -n "$CF_ACCOUNT" ]; then
+            call "account token verify" "/accounts/$CF_ACCOUNT/tokens/verify"
+            call "workers scripts list" "/accounts/$CF_ACCOUNT/workers/scripts"
+            call "workers.dev subdomain" "/accounts/$CF_ACCOUNT/workers/subdomain"
+            sub=$(jq -r 'if .result.subdomain then "set" else "not set" end' /tmp/body.json 2>/dev/null || echo unknown)
+            note "workers.dev subdomain state" "$sub"
+            call "d1 list" "/accounts/$CF_ACCOUNT/d1/database"
+            call "queues list" "/accounts/$CF_ACCOUNT/queues"
+            echo "$CF_ACCOUNT" > /tmp/acc_id
+          fi
+      - name: Check R2
+        shell: bash
+        run: |
+          set -u
+          api=https://api.cloudflare.com/client/v4
+          note() { echo "::notice title=$1::$2"; }
+          call() {
+            local code ok errs
+            code=$(curl -sS -o /tmp/body.json -w '%{http_code}' -H "Authorization: Bearer $CF_TOKEN" "$api$2" || echo 000)
+            ok=$(jq -r '.success // "n/a"' /tmp/body.json 2>/dev/null || echo n/a)
+            errs=$(jq -c '[.errors[]? | {code, message}]' /tmp/body.json 2>/dev/null || echo '[]')
+            note "$1" "http=$code success=$ok errors=$errs"
+          }
+          [ -s /tmp/acc_id ] || exit 0
+          CF_ACCOUNT=$(cat /tmp/acc_id); echo "::add-mask::$CF_ACCOUNT"
+          call "r2 bucket get" "/accounts/$CF_ACCOUNT/r2/buckets/$BUCKET"
+          call "r2 bucket objects list" "/accounts/$CF_ACCOUNT/r2/buckets/$BUCKET/objects?per_page=1"
+          call "r2 buckets list" "/accounts/$CF_ACCOUNT/r2/buckets"
+          call "workers account settings" "/accounts/$CF_ACCOUNT/workers/account-settings"
+      - name: Probe workers.dev
+        shell: bash
+        run: |
+          set -u
+          api=https://api.cloudflare.com/client/v4
+          note() { echo "::notice title=$1::$2"; }
+          call() {
+            local code ok errs
+            code=$(curl -sS -o /tmp/body.json -w '%{http_code}' -H "Authorization: Bearer $CF_TOKEN" "$api$2" || echo 000)
+            ok=$(jq -r '.success // "n/a"' /tmp/body.json 2>/dev/null || echo n/a)
+            errs=$(jq -c '[.errors[]? | {code, message}]' /tmp/body.json 2>/dev/null || echo '[]')
+            note "$1" "http=$code success=$ok errors=$errs"
+          }
+          [ -s /tmp/acc_id ] || exit 0
+          CF_ACCOUNT=$(cat /tmp/acc_id); echo "::add-mask::$CF_ACCOUNT"
+          curl -sS -H "Authorization: Bearer $CF_TOKEN" "$api/accounts/$CF_ACCOUNT/workers/scripts" -o /tmp/s.json
+          note "script count" "$(jq -r '.result | length' /tmp/s.json)"
+          first=$(jq -r '.result[0].id // empty' /tmp/s.json)
+          if [ -n "$first" ]; then call "first script workers.dev toggle" "/accounts/$CF_ACCOUNT/workers/scripts/$first/subdomain"; fi
+          call "account details" "/accounts/$CF_ACCOUNT"
+          call "workers.dev subdomain again" "/accounts/$CF_ACCOUNT/workers/subdomain"
+      - name: Compare accounts
+        shell: bash
+        env:
+          SECRET_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -u
+          api=https://api.cloudflare.com/client/v4
+          note() { echo "::notice title=$1::$2"; }
+          curl -sS -H "Authorization: Bearer $CF_TOKEN" "$api/accounts?per_page=50" -o /tmp/accs.json
+          note "accounts the token sees" "http_ok=$(jq -r '.success' /tmp/accs.json) count=$(jq -r '.result | length' /tmp/accs.json)"
+          trimmed=$(printf '%s' "$SECRET_ACCOUNT" | tr -d '[:space:]')
+          note "account id secret format" "length=${#SECRET_ACCOUNT} trimmed_length=${#trimmed} hex32=$( [[ "$trimmed" =~ ^[0-9a-f]{32}$ ]] && echo yes || echo no)"
+          note "secret account among token accounts" "$(jq -r --arg a "$trimmed" '[.result[].id] | index($a) != null' /tmp/accs.json)"
+          i=0
+          for id in $(jq -r '.result[].id' /tmp/accs.json); do
+            echo "::add-mask::$id"
+            n=$(curl -sS -H "Authorization: Bearer $CF_TOKEN" "$api/accounts/$id/workers/scripts" | jq -r 'if .success then (.result|length|tostring) else "refused" end')
+            note "account $i" "is_secret_account=$([ "$id" = "$trimmed" ] && echo yes || echo no) workers=$n type=$(jq -r --arg a "$id" '.result[] | select(.id==$a) | .type' /tmp/accs.json)"
+            i=$((i+1))
+          done
