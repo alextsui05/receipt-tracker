@@ -218,6 +218,7 @@ describe("readReceipt", () => {
 				receiptDate: "2026-12-01",
 				receiptDateSource: "user",
 				merchant: "Starbucks on Main",
+				merchantSource: "user",
 			})
 			.where(eq(schema.receipts.id, edited.receiptId));
 		await readReceipt(d, edited.receiptId, 1);

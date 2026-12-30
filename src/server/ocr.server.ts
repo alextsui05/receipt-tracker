@@ -222,6 +222,7 @@ async function saveResult(
 	const [receipt] = await db
 		.select({
 			merchant: schema.receipts.merchant,
+			merchantSource: schema.receipts.merchantSource,
 			notes: schema.receipts.notes,
 			receiptDateSource: schema.receipts.receiptDateSource,
 			editedLines: schema.receipts.editedLines,

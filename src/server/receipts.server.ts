@@ -15,6 +15,7 @@ import {
 	MAX_PHOTO_BYTES,
 	MAX_THUMB_BYTES,
 	type ReceiptDateSource,
+	type ReceiptMerchantSource,
 	type ReceiptStatus,
 	STUCK_AFTER_MS,
 } from "#/lib/receipt-constants";
@@ -96,6 +97,8 @@ export type ReceiptListItem = {
 	receiptDate: string | null;
 	receiptDateSource: ReceiptDateSource;
 	merchant: string | null;
+	/** "user" when you set the store name yourself. */
+	merchantSource: ReceiptMerchantSource;
 	/** Your corrected text, else the newest OCR text; null before OCR. */
 	text: string | null;
 	hasThumb: boolean;
@@ -125,6 +128,7 @@ const listColumns = {
 	receiptDate: schema.receipts.receiptDate,
 	receiptDateSource: schema.receipts.receiptDateSource,
 	merchant: schema.receipts.merchant,
+	merchantSource: schema.receipts.merchantSource,
 	text: shownText,
 	thumbKey: schema.receipts.thumbKey,
 	createdAt: schema.receipts.createdAt,
@@ -370,24 +374,40 @@ export async function getReceiptIn(
 	};
 }
 
+/** The store guessed from the shown lines, unless you set it yourself. */
+function merchantGuess(
+	texts: string[],
+	receipt: { merchant: string | null; merchantSource: ReceiptMerchantSource },
+) {
+	if (receipt.merchantSource === "user") {
+		return { merchant: receipt.merchant, merchantSource: "user" as const };
+	}
+	const merchant = guessMerchant(texts);
+	return {
+		merchant,
+		merchantSource: merchant ? ("parsed" as const) : ("none" as const),
+	};
+}
+
 /**
- * The purchase date guessed again from the shown lines, unless you set it
- * yourself, and the store filled in only while it's empty, so an edit is
- * never lost. The same rules as a new OCR result.
+ * The purchase date and store guessed again from the shown lines, except the
+ * ones you set yourself, so an edit is never lost. The same rules as a new
+ * OCR result.
  */
 export function guessesFromLines(
 	texts: string[],
 	receipt: {
 		merchant: string | null;
+		merchantSource: ReceiptMerchantSource;
 		receiptDateSource: ReceiptDateSource;
 		createdAt: Date;
 	},
 ) {
-	const merchant = receipt.merchant ?? guessMerchant(texts);
-	if (receipt.receiptDateSource === "user") return { merchant };
+	const merchant = merchantGuess(texts, receipt);
+	if (receipt.receiptDateSource === "user") return merchant;
 	const receiptDate = guessReceiptDate(texts, receipt.createdAt);
 	return {
-		merchant,
+		...merchant,
 		receiptDate,
 		receiptDateSource: receiptDate ? ("parsed" as const) : ("none" as const),
 	};
@@ -430,6 +450,7 @@ export async function saveReceiptLinesIn(
 	const [receipt] = await db
 		.select({
 			merchant: schema.receipts.merchant,
+			merchantSource: schema.receipts.merchantSource,
 			notes: schema.receipts.notes,
 			editedLines: schema.receipts.editedLines,
 			receiptDateSource: schema.receipts.receiptDateSource,
@@ -471,6 +492,58 @@ export async function saveReceiptLinesIn(
 }
 
 /**
+ * Sets the store name you typed, kept through OCR retries and line edits.
+ * An empty name goes back to the one guessed from the shown lines. Returns
+ * false if the receipt isn't the user's.
+ */
+export async function setReceiptMerchantIn(
+	db: Db,
+	userId: string,
+	receiptId: string,
+	name: string | null,
+	now = new Date(),
+) {
+	const [receipt] = await db
+		.select({
+			notes: schema.receipts.notes,
+			editedLines: schema.receipts.editedLines,
+			editedText: schema.receipts.editedText,
+		})
+		.from(schema.receipts)
+		.where(
+			and(
+				eq(schema.receipts.id, receiptId),
+				eq(schema.receipts.userId, userId),
+			),
+		)
+		.limit(1);
+	if (!receipt) return false;
+
+	const ocr = await newestOcrIn(db, receiptId);
+	const typed = name?.trim().replace(/\s+/g, " ") || null;
+	const shown = receipt.editedLines ?? ocr?.lines ?? [];
+	const store = typed
+		? { merchant: typed, merchantSource: "user" as const }
+		: merchantGuess(
+				shown.map((l) => l.text),
+				{ merchant: null, merchantSource: "none" },
+			);
+
+	await db.batch([
+		db
+			.update(schema.receipts)
+			.set({ ...store, updatedAt: now })
+			.where(eq(schema.receipts.id, receiptId)),
+		...searchRowStatements(db, receiptId, {
+			notes: receipt.notes,
+			merchant: store.merchant,
+			text: receipt.editedText ?? ocr?.fullText ?? "",
+		}),
+	]);
+	return true;
+}
+
+/**
  * Drops your corrections, so the newest OCR lines show and are searched
  * again. Returns false if the receipt isn't the user's.
  */
@@ -483,6 +556,7 @@ export async function discardLineEditsIn(
 	const [receipt] = await db
 		.select({
 			merchant: schema.receipts.merchant,
+			merchantSource: schema.receipts.merchantSource,
 			notes: schema.receipts.notes,
 			receiptDateSource: schema.receipts.receiptDateSource,
 			createdAt: schema.receipts.createdAt,
